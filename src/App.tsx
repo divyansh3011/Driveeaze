@@ -1,0 +1,110 @@
+import React from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AppProvider, useApp } from './context/AppContext';
+import { AppShell } from './components/layout/AppShell';
+import { OwnerDashboard } from './features/dashboard/OwnerDashboard';
+import {
+  InstructorDashboard,
+  LearnerDashboard,
+  StaffDashboard,
+} from './features/dashboard/RoleDashboards';
+import { LearnerProfilePage, LearnersListPage } from './features/learners/LearnersPages';
+import { EnquiriesPage } from './features/enquiries/EnquiriesPage';
+import { EnquiryDetailPage } from './features/enquiries/EnquiryDetailPage';
+import { CoursesPage } from './features/courses/CoursesPage';
+import { CourseDetailPage } from './features/courses/CourseDetailPage';
+import { InstructorsPage } from './features/instructors/InstructorsPage';
+import { InstructorProfilePage } from './features/instructors/InstructorProfilePage';
+import { VehiclesPage } from './features/vehicles/VehiclesPage';
+import { VehicleDetailPage } from './features/vehicles/VehicleDetailPage';
+import { VehicleReplacementPage } from './features/vehicles/VehicleReplacementPage';
+import { BookingsPage } from './features/bookings/BookingsPage';
+import {
+  AvailabilityPage,
+  LessonsPage,
+} from './features/operations/OperationsPages';
+import {
+  LicencesPage,
+  LogbookPage,
+  ProgressPage,
+  ProgressSharePage,
+  PublicProgressPage,
+} from './features/learning/LearningPages';
+import { ExpensesPage, PaymentsPage } from './features/finance/FinancePages';
+import {
+  ChatbotPage,
+  FraudAlertsPage,
+  ReportsPage,
+} from './features/intelligence/IntelligencePages';
+import { HelpCenterPage, SettingsPage } from './features/settings/SettingsPages';
+import {
+  ForgotPasswordPage,
+  LoginPage,
+  ResetPasswordPage,
+} from './features/auth/AuthPages';
+
+const RoleDashboard: React.FC = () => {
+  const { role } = useApp();
+  if (role === 'staff') return <StaffDashboard />;
+  if (role === 'instructor') return <InstructorDashboard />;
+  if (role === 'learner') return <LearnerDashboard />;
+  return <OwnerDashboard />;
+};
+
+const ProtectedShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated } = useApp();
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+  return <AppShell>{children}</AppShell>;
+};
+
+const AppRoutes: React.FC = () => (
+  <Routes>
+    {/* Auth & Public Routes */}
+    <Route path="/login" element={<LoginPage />} />
+    <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+    <Route path="/reset-password" element={<ResetPasswordPage />} />
+    <Route path="/share/:token" element={<PublicProgressPage />} />
+
+    {/* Main Application Routes */}
+    <Route path="/" element={<ProtectedShell><RoleDashboard /></ProtectedShell>} />
+    <Route path="/bookings" element={<ProtectedShell><BookingsPage /></ProtectedShell>} />
+    <Route path="/enquiries" element={<ProtectedShell><EnquiriesPage /></ProtectedShell>} />
+    <Route path="/enquiries/:id" element={<ProtectedShell><EnquiryDetailPage /></ProtectedShell>} />
+    <Route path="/instructors" element={<ProtectedShell><InstructorsPage /></ProtectedShell>} />
+    <Route path="/instructors/:id" element={<ProtectedShell><InstructorProfilePage /></ProtectedShell>} />
+    <Route path="/learners" element={<ProtectedShell><LearnersListPage /></ProtectedShell>} />
+    <Route path="/learners/:id" element={<ProtectedShell><LearnerProfilePage /></ProtectedShell>} />
+    <Route path="/vehicles" element={<ProtectedShell><VehiclesPage /></ProtectedShell>} />
+    <Route path="/vehicles/replace" element={<ProtectedShell><VehicleReplacementPage /></ProtectedShell>} />
+    <Route path="/vehicles/:id" element={<ProtectedShell><VehicleDetailPage /></ProtectedShell>} />
+    <Route path="/lessons" element={<ProtectedShell><LessonsPage /></ProtectedShell>} />
+    <Route path="/availability" element={<ProtectedShell><AvailabilityPage /></ProtectedShell>} />
+    <Route path="/courses" element={<ProtectedShell><CoursesPage /></ProtectedShell>} />
+    <Route path="/courses/:id" element={<ProtectedShell><CourseDetailPage /></ProtectedShell>} />
+    <Route path="/progress" element={<ProtectedShell><ProgressPage /></ProtectedShell>} />
+    <Route path="/logbook" element={<ProtectedShell><LogbookPage /></ProtectedShell>} />
+    <Route path="/licences" element={<ProtectedShell><LicencesPage /></ProtectedShell>} />
+    <Route path="/sharing" element={<ProtectedShell><ProgressSharePage /></ProtectedShell>} />
+    <Route path="/payments" element={<ProtectedShell><PaymentsPage /></ProtectedShell>} />
+    <Route path="/expenses" element={<ProtectedShell><ExpensesPage /></ProtectedShell>} />
+    <Route path="/reports" element={<ProtectedShell><ReportsPage /></ProtectedShell>} />
+    <Route path="/fraud-alerts" element={<ProtectedShell><FraudAlertsPage /></ProtectedShell>} />
+    <Route path="/chatbot" element={<ProtectedShell><ChatbotPage /></ProtectedShell>} />
+    <Route path="/settings" element={<ProtectedShell><SettingsPage /></ProtectedShell>} />
+    <Route path="/help" element={<ProtectedShell><HelpCenterPage /></ProtectedShell>} />
+
+    <Route path="*" element={<Navigate to="/" replace />} />
+  </Routes>
+);
+
+export default function App() {
+  return (
+    <AppProvider>
+      <BrowserRouter>
+        <AppRoutes />
+      </BrowserRouter>
+    </AppProvider>
+  );
+}
