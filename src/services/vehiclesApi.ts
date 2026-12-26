@@ -1,6 +1,7 @@
 import { apiClient, apiEndpoints } from './api';
 import type {
   BlockedSlotEntry,
+  Booking,
   BreakdownRecord,
   MaintenanceRecord,
   MaintenanceStatus,
@@ -145,5 +146,23 @@ export const vehiclesApi = {
 
   async removeBlockedSlot(vehicleId: string, slotId: string): Promise<void> {
     await apiClient.delete(`${apiEndpoints.vehicles}/${vehicleId}/blocked-slots/${slotId}`);
+  },
+
+  async getCompatibleReplacements(
+    vehicleId: string,
+    params?: { bookingId?: string; date?: string; startTime?: string; endTime?: string },
+  ): Promise<Vehicle[]> {
+    const { data } = await apiClient.get<Vehicle[]>(
+      `${apiEndpoints.vehicles}/${vehicleId}/compatible-replacements`,
+      { params },
+    );
+    return data;
+  },
+
+  async getAffectedBookings(vehicleId: string): Promise<Booking[]> {
+    const { data } = await apiClient.get<Booking[]>(
+      `${apiEndpoints.vehicles}/${vehicleId}/affected-bookings`,
+    );
+    return data;
   },
 };

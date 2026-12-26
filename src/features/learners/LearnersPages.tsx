@@ -7,6 +7,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  Bell,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -20,6 +21,7 @@ import {
   Pencil,
   PhoneCall,
   Plus,
+  Receipt,
   RefreshCw,
   Search,
   Snowflake,
@@ -31,15 +33,53 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
+  canActorManageLicences,
+  canActorModifyLesson,
+  canViewLearnerLogbook,
+  computeConfigurableExpiryState,
   computeCourseEffectiveFee,
   computeLearnerFinance,
+  computeLearnerLogbookStats,
   computeLicenceExpiryState,
-  computeOverallSkillProgress,
+  computeSkillProficiencySummary,
   formatCurrency,
   formatShortDate,
   formatTime12h,
+  getAccessibleLearners,
+  getAttendanceTone,
+  getLearnerLessonTimeline,
+  getLicenceStageTone,
+  getRenewalStatusTone,
+  getRtoTestStatusTone,
+  getSkillLabel,
+  getSkillStatusColor,
+  getSkillStatusTone,
+  maskSensitiveIdentifier,
+  normalizeLearnerSkills,
 } from '../../utils/domain';
-import type { Learner, LearnerDocument, PaymentMethod } from '../../types';
+import type { Booking, FreezeHistoryEntry, Learner, LearnerDocument, LicenceApplication, Payment, PaymentMethod, PaymentStatus } from '../../types';
+import {
+  RecordPaymentModal,
+} from '../payments/RecordPaymentModal';
+import { RefundPaymentModal } from '../payments/RefundPaymentModal';
+import { InvoiceReceiptModal } from '../payments/InvoiceReceiptModal';
+import { PaymentReminderModal } from '../payments/PaymentReminderModal';
+import { FreezeRequestModal } from '../payments/FreezeRequestModal';
+import { FreezeDecisionModal } from '../payments/FreezeDecisionModal';
+import {
+  computeLearnerFinanceForEnrollment,
+  getFreezeStatusTone,
+  getPaymentStatusTone,
+  getReminderStatusTone,
+} from '../payments/paymentShared';
+import { DocumentManagerPanel } from '../licences/DocumentManagerPanel';
+import {
+  ApplicationTimelineModal,
+  IssueLicenceModal,
+  LicenceApplicationModal,
+} from '../licences/LicenceApplicationModal';
+import { ScheduleAppointmentModal } from '../licences/AppointmentModal';
+import { RenewalModal } from '../licences/RenewalModal';
 import {
   Avatar,
   Button,
@@ -61,6 +101,7 @@ import {
 } from '../../components/common/UI';
 import { TODAY_ISO } from '../../services/mockData';
 import { LearnerFormModal } from './LearnerFormModal';
+import { CompleteLessonModal } from '../lessons/CompleteLessonModal';
 
 const docSchema = z.object({
   name: z.string().trim().min(2, 'Document title is required.'),
@@ -109,13 +150,17 @@ type PaymentFormValues = z.infer<typeof paymentSchema>;
 type FreezeFormValues = z.infer<typeof freezeSchema>;
 
 export const LearnersListPage: React.FC = () => {
-  const { learners, courses, payments } = useApp();
+  const { role, currentUser, learners: allLearners, bookings, courses, payments } = useApp();
   const navigate = useNavigate();
+  const learners = useMemo(
+    () => getAccessibleLearners(role, currentUser.id, allLearners, bookings),
+    [role, currentUser.id, allLearners, bookings],
+  );
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | Learner['courseStatus']>('all');
   const [courseFilter, setCourseFilter] = useState<string>('all');
-  const [paymentFilter, setPaymentFilter] = useState<'all' | 'Paid' | 'Partial' | 'Pending'>('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentStatus>('all');
 
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -260,13 +305,7 @@ export const LearnersListPage: React.FC = () => {
                   ? 'Paid'
                   : `${fin.status} · ${formatCurrency(fin.balance)}`
               }
-              tone={
-                fin.status === 'Paid'
-                  ? 'success'
-                  : fin.status === 'Partial'
-                    ? 'warning'
-                    : 'danger'
-              }
+              tone={getPaymentStatusTone(fin.status)}
             />
           );
         },
@@ -481,8 +520,10 @@ export const LearnersListPage: React.FC = () => {
             >
               <option value="all">All Payment Statuses</option>
               <option value="Paid">Paid</option>
-              <option value="Partial">Partial</option>
+              <option value="Partially Paid">Partially Paid</option>
               <option value="Pending">Pending</option>
+              <option value="Overdue">Overdue</option>
+              <option value="Refunded">Refunded</option>
             </select>
           </div>
 
@@ -557,26 +598,38 @@ export const LearnerProfilePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const {
+    role,
+    currentUser,
     learners,
     courses,
     instructors,
     vehicles,
     bookings,
     payments,
+    paymentReminders,
+    settings,
     enquiries,
-    updateLearnerSkill,
+    rtos,
+    licenceApplications,
+    rtoAppointments,
+    expiryThresholds,
     addPracticeTest,
     addLearnerDocument,
     updateLearnerDocumentStatus,
     deleteLearnerDocument,
     requestCourseFreeze,
     decideCourseFreeze,
+    requestCourseResume,
     resumeLearnerCourse,
-    completeLesson,
     addPayment,
     markPaymentPaid,
     setQuickBookingOpen,
   } = useApp();
+
+  const canManageLicences = canActorManageLicences(role);
+  const canRevealSensitive = role === 'owner' || role === 'staff';
+  const canRecordPay = role === 'owner' || role === 'staff';
+  const isOwner = role === 'owner';
 
   const [tab, setTab] = useState<string>('overview');
   const [editOpen, setEditOpen] = useState(false);
@@ -588,6 +641,22 @@ export const LearnerProfilePage: React.FC = () => {
   const [testModalOpen, setTestModalOpen] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [freezeModalOpen, setFreezeModalOpen] = useState(false);
+  const [refundTarget, setRefundTarget] = useState<Payment | null>(null);
+  const [docState, setDocState] = useState<{ payment: Payment; mode: 'invoice' | 'receipt' } | null>(null);
+  const [reminderOpen, setReminderOpen] = useState(false);
+  const [freezeDecision, setFreezeDecision] = useState<{
+    entry: FreezeHistoryEntry;
+    mode: 'freeze' | 'resume';
+    initialDecision: 'Approved' | 'Rejected';
+  } | null>(null);
+  const [completingBooking, setCompletingBooking] = useState<Booking | null>(null);
+
+  // Phase 9 Licence & RTO modal state
+  const [newAppOpen, setNewAppOpen] = useState(false);
+  const [timelineApp, setTimelineApp] = useState<LicenceApplication | null>(null);
+  const [issueApp, setIssueApp] = useState<LicenceApplication | null>(null);
+  const [scheduleTestOpen, setScheduleTestOpen] = useState(false);
+  const [renewalOpen, setRenewalOpen] = useState(false);
 
   const learner = learners.find((l) => l.id === id);
 
@@ -642,6 +711,30 @@ export const LearnerProfilePage: React.FC = () => {
     );
   }
 
+  if (!canViewLearnerLogbook(role, currentUser.id, learner, bookings)) {
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={() => navigate('/learners')}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#49365F] hover:underline cursor-pointer"
+        >
+          <ArrowLeft className="h-4 w-4" /> Back to Learners
+        </button>
+        <EmptyState
+          icon={<AlertTriangle className="h-5 w-5" />}
+          title="Access restricted"
+          description="You do not have permission to view this learner profile."
+          action={
+            <Button variant="primary" onClick={() => navigate('/')}>
+              Return to Dashboard
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
   const course = courses.find((c) => c.id === learner.courseId);
   const instructor = instructors.find((i) => i.id === learner.instructorId);
   const vehicle = vehicles.find((v) => v.id === learner.vehicleId);
@@ -649,7 +742,9 @@ export const LearnerProfilePage: React.FC = () => {
     ? enquiries.find((e) => e.id === learner.sourceEnquiryId)
     : undefined;
 
-  const learnerBookings = bookings.filter((b) => b.learnerId === learner.id);
+  const timelineEntries = getLearnerLessonTimeline(learner.id, bookings);
+  const learnerBookings = timelineEntries.map((t) => t.booking);
+  const lessonNumberById = new Map(timelineEntries.map((t) => [t.booking.id, t.lessonNumber]));
   const filteredBookings = learnerBookings.filter((b) => {
     if (lessonFilter === 'completed') return b.status === 'Completed';
     if (lessonFilter === 'upcoming') return b.status !== 'Completed' && b.status !== 'Cancelled';
@@ -657,13 +752,14 @@ export const LearnerProfilePage: React.FC = () => {
   });
 
   const learnerPayments = payments.filter((p) => p.learnerId === learner.id);
-  const fin = computeLearnerFinance(payments, learner.id, computeCourseEffectiveFee(course, learner));
+  const learnerReminders = paymentReminders.filter((r) => r.learnerId === learner.id);
+  const fin = computeLearnerFinanceForEnrollment(learner, payments, course, settings.invoiceTax, TODAY_ISO);
   const licenceState = computeLicenceExpiryState(learner.licence.expiryDate);
-  const overallSkill = computeOverallSkillProgress(learner.skills);
-  const lessonPct =
-    learner.totalLessons > 0
-      ? Math.round((learner.completedLessons / learner.totalLessons) * 100)
-      : 0;
+  const normalizedSkills = normalizeLearnerSkills(learner.skills);
+  const skillSummary = computeSkillProficiencySummary(learner.skills);
+  const overallSkill = skillSummary.averageScore;
+  const logbookStats = computeLearnerLogbookStats(learner, bookings, course, TODAY_ISO);
+  const lessonPct = logbookStats.courseProgressPct;
 
   return (
     <div className="space-y-5">
@@ -746,7 +842,7 @@ export const LearnerProfilePage: React.FC = () => {
         </div>
       </Card>
 
-      {/* Exact 6 Required Profile Tabs */}
+      {/* Learner Profile Tabs */}
       <Tabs
         active={tab}
         onChange={setTab}
@@ -755,6 +851,7 @@ export const LearnerProfilePage: React.FC = () => {
           { id: 'enrollment', label: 'Enrollment' },
           { id: 'lessons', label: 'Lessons', count: learnerBookings.length },
           { id: 'progress', label: 'Progress' },
+          { id: 'licence', label: 'Licence & RTO' },
           { id: 'documents', label: 'Documents', count: learner.documents.length },
           { id: 'payments', label: 'Payments', count: learnerPayments.length },
         ]}
@@ -842,25 +939,31 @@ export const LearnerProfilePage: React.FC = () => {
                   <FileBadge2 className="h-4 w-4 text-[#49365F]" />
                   <h2 className="font-display text-base font-bold text-[#29242F]">Licence Summary</h2>
                 </div>
-                <Button size="sm" variant="ghost" onClick={() => navigate('/licences')}>
-                  Track
+                <Button size="sm" variant="ghost" onClick={() => setTab('licence')}>
+                  Open
                 </Button>
               </div>
               <div className="space-y-2 text-xs">
                 <div className="flex justify-between">
-                  <span className="text-[#77717B]">Number</span>
-                  <strong className="tabular-nums">{learner.licence.licenceNumber}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#77717B]">Category</span>
-                  <strong>{learner.licence.category}</strong>
+                  <span className="text-[#77717B]">LL Number</span>
+                  <strong className="tabular-nums">
+                    {maskSensitiveIdentifier(learner.licence.licenceNumber, canRevealSensitive)}
+                  </strong>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-[#77717B]">Expiry</span>
+                  <span className="text-[#77717B]">LL Validity</span>
                   <StatusLabel
                     label={licenceState.label}
                     tone={licenceState.status === 'valid' ? 'success' : 'danger'}
                   />
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#77717B]">DL Status</span>
+                  <strong>
+                    {learner.licence.dlNumber
+                      ? maskSensitiveIdentifier(learner.licence.dlNumber, canRevealSensitive)
+                      : learner.licence.dlApplicationStatus ?? 'Not Applied'}
+                  </strong>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#77717B]">RTO Result</span>
@@ -883,25 +986,19 @@ export const LearnerProfilePage: React.FC = () => {
                       <span className="font-semibold text-[#29242F]">{fr.reason}</span>
                       <StatusLabel
                         label={fr.status}
-                        tone={
-                          fr.status === 'Pending'
-                            ? 'warning'
-                            : fr.status === 'Approved'
-                              ? 'purple'
-                              : 'success'
-                        }
+                        tone={getFreezeStatusTone(fr.status)}
                       />
                     </div>
                     <div className="text-[#77717B] tabular-nums">
                       {fr.startDate} → {fr.expectedResumeDate}
                     </div>
-                    {fr.status === 'Pending' && (
+                    {fr.status === 'Pending' && isOwner && (
                       <div className="flex gap-2">
                         <Button
                           size="sm"
                           variant="primary"
                           onClick={() =>
-                            decideCourseFreeze(learner.id, fr.id, 'Approved', 'Approved by admin.')
+                            setFreezeDecision({ entry: fr, mode: 'freeze', initialDecision: 'Approved' })
                           }
                         >
                           Approve
@@ -910,18 +1007,38 @@ export const LearnerProfilePage: React.FC = () => {
                           size="sm"
                           variant="secondary"
                           onClick={() =>
-                            decideCourseFreeze(
-                              learner.id,
-                              fr.id,
-                              'Rejected',
-                              'Declined after review.',
-                            )
+                            setFreezeDecision({ entry: fr, mode: 'freeze', initialDecision: 'Rejected' })
                           }
                         >
                           Reject
                         </Button>
                       </div>
                     )}
+                    {(fr.status === 'Approved' || fr.status === 'Resume Requested') &&
+                      learner.courseStatus === 'Frozen' && (
+                        <div className="flex flex-wrap gap-2">
+                          {fr.status === 'Approved' && (
+                            <Button
+                              size="sm"
+                              variant="soft"
+                              onClick={() => requestCourseResume(learner.id, 'Requested continuation.')}
+                            >
+                              Request Resume
+                            </Button>
+                          )}
+                          {isOwner && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() =>
+                                setFreezeDecision({ entry: fr, mode: 'resume', initialDecision: 'Approved' })
+                              }
+                            >
+                              Review Resume
+                            </Button>
+                          )}
+                        </div>
+                      )}
                   </div>
                 ))
               )}
@@ -1098,7 +1215,15 @@ export const LearnerProfilePage: React.FC = () => {
                 onClick={() => setShowLogbook((v) => !v)}
               >
                 <BookOpen className="h-3.5 w-3.5" />
-                {showLogbook ? 'List View' : 'Logbook View'}
+                {showLogbook ? 'List View' : 'Quick Timeline'}
+              </Button>
+              <Button
+                size="sm"
+                variant="purple"
+                onClick={() => navigate(`/logbook/${learner.id}`)}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open Full Digital Logbook
               </Button>
             </div>
           </div>
@@ -1119,67 +1244,95 @@ export const LearnerProfilePage: React.FC = () => {
               {filteredBookings.map((b) => (
                 <div key={b.id} className="relative">
                   <span className="absolute -left-[27px] top-1 h-3 w-3 rounded-full bg-[#E8B94F] ring-4 ring-white" />
-                  <div className="text-xs font-semibold text-[#29242F]">
-                    {b.lessonType} · <span className="tabular-nums">{formatShortDate(b.date)}</span>{' '}
-                    at {formatTime12h(b.startTime)}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-[#29242F]">
+                      Lesson #{lessonNumberById.get(b.id) ?? '—'} · {b.lessonType} ·{' '}
+                      <span className="tabular-nums">{formatShortDate(b.date)}</span> at{' '}
+                      {formatTime12h(b.startTime)}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/lessons/${b.id}`)}
+                      className="text-[11px] font-semibold text-[#49365F] hover:underline cursor-pointer"
+                    >
+                      {b.lessonReport ? 'View Report' : 'View Lesson'}
+                    </button>
                   </div>
                   <div className="text-[11px] text-[#77717B]">
-                    {b.feedback || `Scheduled at ${b.pickupLocation} (${b.status})`}
+                    {b.lessonReport?.overallFeedback || b.feedback || `Scheduled at ${b.pickupLocation} (${b.status})`}
                   </div>
                 </div>
               ))}
             </div>
           ) : (
             <div className="space-y-2.5">
-              {filteredBookings.map((b) => (
-                <div
-                  key={b.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#FAF7ED] p-3.5 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-[#29242F]">
-                      {b.lessonType}
-                      <span className="font-normal text-[#77717B]">
-                        {' '}
-                        · {formatShortDate(b.date)} · {formatTime12h(b.startTime)} –{' '}
-                        {formatTime12h(b.endTime)}
-                      </span>
+              {filteredBookings.map((b) => {
+                const canModify = canActorModifyLesson(role, currentUser.id, b).allowed;
+                const canComplete =
+                  canModify &&
+                  b.status !== 'Completed' &&
+                  b.status !== 'Cancelled' &&
+                  b.attendance !== 'Absent';
+                return (
+                  <div
+                    key={b.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#FAF7ED] p-3.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-[#29242F]">
+                        <span className="font-mono text-[#705987] mr-1.5">
+                          #{lessonNumberById.get(b.id) ?? '—'}
+                        </span>
+                        {b.lessonType}
+                        <span className="font-normal text-[#77717B]">
+                          {' '}
+                          · {formatShortDate(b.date)} · {formatTime12h(b.startTime)} –{' '}
+                          {formatTime12h(b.endTime)}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#5B5560] mt-0.5">
+                        Pickup: {b.pickupLocation}
+                        {b.lessonReport?.overallFeedback || b.feedback
+                          ? ` · "${b.lessonReport?.overallFeedback ?? b.feedback}"`
+                          : ''}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[#5B5560] mt-0.5">
-                      Pickup: {b.pickupLocation}
-                      {b.feedback ? ` · "${b.feedback}"` : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {b.status !== 'Completed' && b.status !== 'Cancelled' && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {b.attendance && b.attendance !== 'Pending' && (
+                        <StatusLabel label={b.attendance} tone={getAttendanceTone(b.attendance)} />
+                      )}
                       <Button
                         size="sm"
                         variant="secondary"
-                        onClick={() =>
-                          completeLesson(b.id, {
-                            attendance: 'Present',
-                            rating: 4,
-                            feedback: 'Lesson completed cleanly from learner profile.',
-                            skillsPracticed: ['Steering', 'Traffic awareness'],
-                          })
-                        }
+                        onClick={() => navigate(`/lessons/${b.id}`)}
                       >
-                        Mark Complete
+                        <ExternalLink className="h-3 w-3" />
+                        {b.lessonReport ? 'View Report' : 'View Lesson'}
                       </Button>
-                    )}
-                    <StatusLabel
-                      label={b.status}
-                      tone={
-                        b.status === 'Completed'
-                          ? 'success'
-                          : b.status === 'Cancelled'
-                            ? 'danger'
-                            : 'info'
-                      }
-                    />
+                      {canComplete && (
+                        <Button
+                          size="sm"
+                          variant="soft"
+                          onClick={() => setCompletingBooking(b)}
+                        >
+                          <CheckCircle2 className="h-3 w-3 text-[#22664E]" />
+                          Complete
+                        </Button>
+                      )}
+                      <StatusLabel
+                        label={b.status}
+                        tone={
+                          b.status === 'Completed'
+                            ? 'success'
+                            : b.status === 'Cancelled'
+                              ? 'danger'
+                              : 'info'
+                        }
+                      />
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </Card>
@@ -1193,50 +1346,77 @@ export const LearnerProfilePage: React.FC = () => {
               <ProgressRing value={overallSkill} size={72} strokeWidth={6} color="#3D9877" />
               <div>
                 <h2 className="font-display text-base font-bold text-[#29242F]">
-                  Overall Skill Readiness
+                  Skill Proficiency &amp; Readiness
                 </h2>
                 <p className="text-xs text-[#77717B] mt-0.5">
-                  Adjust individual skill sliders below to record live instructor evaluations.
+                  Tracked independently from course lesson completion.{' '}
+                  {skillSummary.completed + skillSummary.proficient}/{skillSummary.total}{' '}
+                  skills proficient or completed.
                 </p>
               </div>
             </div>
-            <div className="w-full sm:w-56 space-y-1">
+            <div className="w-full sm:w-64 space-y-2">
               <div className="flex justify-between text-xs">
-                <span className="text-[#77717B]">Lessons</span>
-                <span className="font-bold tabular-nums text-[#29242F]">{lessonPct}%</span>
+                <span className="text-[#77717B]">Course Completion</span>
+                <span className="font-bold tabular-nums text-[#29242F]">
+                  {logbookStats.completedLessons}/{logbookStats.totalCourseLessons} ({lessonPct}%)
+                </span>
               </div>
               <div className="h-2 rounded-full bg-[#ECE7DA] overflow-hidden">
                 <div className="h-full rounded-full bg-[#49365F]" style={{ width: `${lessonPct}%` }} />
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button size="sm" variant="purple" onClick={() => navigate(`/logbook/${learner.id}`)}>
+                  <BookOpen className="h-3.5 w-3.5" /> Digital Logbook
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => navigate('/progress')}>
+                  <TrendingUp className="h-3.5 w-3.5" /> Update Skills
+                </Button>
               </div>
             </div>
           </Card>
 
           <Card className="space-y-4">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-[#3D9877]" />
-              <h2 className="font-display text-base font-bold text-[#29242F]">
-                Skill Scores (Live Adjust)
-              </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-[#3D9877]" />
+                <h2 className="font-display text-base font-bold text-[#29242F]">
+                  12 Core Driving Skills
+                </h2>
+              </div>
+              <span className="text-[11px] text-[#77717B]">
+                Assessments preserve historical records in Digital Logbook
+              </span>
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-              {learner.skills.map((s) => (
-                <div key={s.skill} className="rounded-xl bg-[#FAF7ED] p-3 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#29242F]">{s.skill}</span>
-                    <span className="font-bold tabular-nums text-[#49365F]">{s.score}%</span>
+              {normalizedSkills.map((s) => (
+                <div key={s.skill} className="rounded-xl border border-[#EAE5DC] bg-[#FAF7ED] p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#29242F]">{getSkillLabel(s.skill)}</span>
+                    <StatusLabel
+                      label={s.status ?? 'Not Started'}
+                      tone={getSkillStatusTone(s.status ?? 'Not Started')}
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={s.score}
-                    aria-label={`${s.skill} score`}
-                    onChange={(e) =>
-                      updateLearnerSkill(learner.id, s.skill, Number(e.target.value), s.notes)
-                    }
-                    className="w-full accent-[#49365F]"
-                  />
-                  <p className="text-[11px] text-[#77717B]">{s.notes}</p>
+                  <div className="h-2 rounded-full bg-[#ECE7DA] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${s.score}%`,
+                        backgroundColor: getSkillStatusColor(s.status ?? 'Not Started'),
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[#77717B] tabular-nums">
+                    <span>{s.score}% proficiency</span>
+                    <span>{s.updatedAt ? formatShortDate(s.updatedAt) : 'Not assessed'}</span>
+                  </div>
+                  {s.notes && <p className="text-[11px] text-[#5B5560]">{s.notes}</p>}
+                  {s.improvementArea && (
+                    <p className="text-[10.5px] font-medium text-[#8F5B0F]">
+                      Focus: {s.improvementArea}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -1281,101 +1461,351 @@ export const LearnerProfilePage: React.FC = () => {
         </div>
       )}
 
-      {/* Tab 5: Documents */}
-      {tab === 'documents' && (
-        <Card className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <FileText className="h-4 w-4 text-[#49365F]" />
-              <h2 className="font-display text-base font-bold text-[#29242F]">
-                Learner Documents
-              </h2>
-            </div>
-            <Button size="sm" variant="primary" onClick={() => setDocModalOpen(true)}>
-              <Upload className="h-3.5 w-3.5" /> Add Document
-            </Button>
-          </div>
+      {/* Tab 4b: Licence & RTO */}
+      {tab === 'licence' && (() => {
+        const myApps = licenceApplications.filter((a) => a.learnerId === learner.id);
+        const myAppts = rtoAppointments
+          .filter((a) => a.learnerId === learner.id)
+          .sort((a, b) => `${b.testDate} ${b.appointmentTime}`.localeCompare(`${a.testDate} ${a.appointmentTime}`));
+        const assignedRto = rtos.find((r) => r.id === learner.licence.rtoId);
+        const llExpiry = computeConfigurableExpiryState(
+          learner.licence.expiryDate,
+          expiryThresholds,
+          TODAY_ISO,
+          learner.licence.dlNumber ? undefined : learner.licence.renewalStatus,
+        );
+        const dlExpiry = learner.licence.dlExpiryDate
+          ? computeConfigurableExpiryState(
+              learner.licence.dlExpiryDate,
+              expiryThresholds,
+              TODAY_ISO,
+              learner.licence.renewalStatus,
+            )
+          : null;
 
-          {learner.documents.length === 0 ? (
-            <EmptyState
-              icon={<FileText className="h-5 w-5" />}
-              title="No documents uploaded"
-              description="Upload learner permits, ID proofs, or signed enrollment agreements."
-              action={
-                <Button size="sm" variant="primary" onClick={() => setDocModalOpen(true)}>
-                  <Upload className="h-3.5 w-3.5" /> Add Document
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-[#5B5560]">
+                {assignedRto
+                  ? `Assigned RTO: ${assignedRto.code} — ${assignedRto.name} (${assignedRto.location})`
+                  : learner.licence.rtoCenter
+                    ? `RTO Center: ${learner.licence.rtoCenter}`
+                    : 'No RTO office assigned yet.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {canManageLicences && (
+                  <>
+                    <Button size="sm" variant="secondary" onClick={() => setRenewalOpen(true)}>
+                      <RefreshCw className="h-3.5 w-3.5" /> Record Renewal
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => setScheduleTestOpen(true)}>
+                      <Calendar className="h-3.5 w-3.5" /> Schedule Test
+                    </Button>
+                    <Button size="sm" variant="primary" onClick={() => setNewAppOpen(true)}>
+                      <Plus className="h-3.5 w-3.5" /> New Application
+                    </Button>
+                  </>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => navigate('/licences')}>
+                  Open RTO Hub
                 </Button>
-              }
-            />
-          ) : (
-            <div className="space-y-2.5">
-              {learner.documents.map((d) => (
-                <div
-                  key={d.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#FAF7ED] p-3.5 text-xs"
-                >
+              </div>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2">
+              <Card className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[#29242F]">
+                    Learner Licence (LL)
+                  </h3>
+                  <StatusLabel
+                    label={llExpiry.label}
+                    tone={
+                      llExpiry.severity === 'danger'
+                        ? 'danger'
+                        : llExpiry.severity === 'warning'
+                          ? 'warning'
+                          : llExpiry.severity === 'info'
+                            ? 'info'
+                            : 'success'
+                    }
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3 text-xs">
                   <div>
-                    <div className="font-semibold text-[#29242F]">{d.name}</div>
-                    <div className="text-[#77717B] mt-0.5 tabular-nums">
-                      {d.type} · {d.fileSize} · Uploaded {formatShortDate(d.uploadedAt)}
-                    </div>
+                    <span className="text-[#77717B]">LL Number</span>
+                    <p className="font-semibold tabular-nums text-[#29242F]">
+                      {maskSensitiveIdentifier(learner.licence.licenceNumber, canRevealSensitive)}
+                    </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusLabel
-                      label={d.status}
-                      tone={
-                        d.status === 'Verified'
-                          ? 'success'
-                          : d.status === 'Expired'
-                            ? 'danger'
-                            : 'warning'
-                      }
-                    />
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() =>
-                        updateLearnerDocumentStatus(
-                          learner.id,
-                          d.id,
-                          d.status === 'Verified' ? 'Pending' : 'Verified',
-                        )
-                      }
-                    >
-                      {d.status === 'Verified' ? 'Mark Pending' : 'Verify'}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={`Remove ${d.name}`}
-                      onClick={() => setDeleteDocTarget(d)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-[#9C3B36]" />
-                    </Button>
+                  <div>
+                    <span className="text-[#77717B]">Classes</span>
+                    <p className="font-semibold text-[#29242F]">
+                      {learner.licence.vehicleClasses?.join(', ') || learner.licence.category}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#77717B]">Issue Date</span>
+                    <p className="font-semibold text-[#29242F]">
+                      {formatShortDate(learner.licence.issueDate)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#77717B]">Expiry Date</span>
+                    <p className="font-semibold text-[#29242F]">
+                      {formatShortDate(learner.licence.expiryDate)}
+                    </p>
                   </div>
                 </div>
-              ))}
+                {learner.licence.llApplicationNumber && (
+                  <p className="text-[11px] text-[#77717B]">
+                    Application {learner.licence.llApplicationNumber} ·{' '}
+                    {learner.licence.llApplicationStatus ?? 'In Progress'}
+                  </p>
+                )}
+              </Card>
+
+              <Card className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[#29242F]">
+                    Permanent Driving Licence (DL)
+                  </h3>
+                  {dlExpiry ? (
+                    <StatusLabel
+                      label={dlExpiry.label}
+                      tone={
+                        dlExpiry.severity === 'danger'
+                          ? 'danger'
+                          : dlExpiry.severity === 'warning'
+                            ? 'warning'
+                            : dlExpiry.severity === 'info'
+                              ? 'info'
+                              : 'success'
+                      }
+                    />
+                  ) : (
+                    <StatusLabel
+                      label={learner.licence.dlApplicationStatus ?? 'Not Issued'}
+                      tone={
+                        learner.licence.dlApplicationStatus
+                          ? getLicenceStageTone(learner.licence.dlApplicationStatus)
+                          : 'neutral'
+                      }
+                    />
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <span className="text-[#77717B]">DL Number</span>
+                    <p className="font-semibold tabular-nums text-[#29242F]">
+                      {learner.licence.dlNumber
+                        ? maskSensitiveIdentifier(learner.licence.dlNumber, canRevealSensitive)
+                        : 'Pending Issuance'}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#77717B]">RTO Test Result</span>
+                    <p className="font-semibold text-[#29242F]">
+                      {learner.licence.dlTestResult ?? learner.licence.rtoResult ?? 'Not Scheduled'}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#77717B]">Issue Date</span>
+                    <p className="font-semibold text-[#29242F]">
+                      {learner.licence.dlIssueDate
+                        ? formatShortDate(learner.licence.dlIssueDate)
+                        : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#77717B]">Expiry Date</span>
+                    <p className="font-semibold text-[#29242F]">
+                      {learner.licence.dlExpiryDate
+                        ? formatShortDate(learner.licence.dlExpiryDate)
+                        : '—'}
+                    </p>
+                  </div>
+                </div>
+                {learner.licence.dlApplicationNumber && (
+                  <p className="text-[11px] text-[#77717B]">
+                    Application {learner.licence.dlApplicationNumber} ·{' '}
+                    {learner.licence.renewalStatus && learner.licence.renewalStatus !== 'Not Required'
+                      ? `Renewal: ${learner.licence.renewalStatus}`
+                      : 'Active tracking'}
+                  </p>
+                )}
+              </Card>
             </div>
-          )}
-        </Card>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card className="space-y-3">
+                <h3 className="font-display text-sm font-bold text-[#29242F]">
+                  Applications ({myApps.length})
+                </h3>
+                {myApps.length === 0 ? (
+                  <p className="text-xs text-[#77717B]">No LL/DL applications linked to this learner.</p>
+                ) : (
+                  <div className="divide-y divide-[#F0ECE3]">
+                    {myApps.map((app) => (
+                      <div key={app.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setTimelineApp(app)}
+                            className="font-semibold text-[#49365F] hover:underline cursor-pointer"
+                          >
+                            {app.applicationNumber}
+                          </button>
+                          <p className="text-[#77717B]">
+                            {app.licenceType} · {app.vehicleClasses.join(', ')} · Applied {formatShortDate(app.applicationDate)}
+                          </p>
+                        </div>
+                        <StatusLabel label={app.status} tone={getLicenceStageTone(app.status)} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+
+              <Card className="space-y-3">
+                <h3 className="font-display text-sm font-bold text-[#29242F]">
+                  RTO Appointments ({myAppts.length})
+                </h3>
+                {myAppts.length === 0 ? (
+                  <p className="text-xs text-[#77717B]">No RTO test appointments scheduled.</p>
+                ) : (
+                  <div className="divide-y divide-[#F0ECE3]">
+                    {myAppts.map((appt) => {
+                      const rto = rtos.find((r) => r.id === appt.rtoId);
+                      return (
+                        <div key={appt.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                          <div>
+                            <p className="font-semibold text-[#29242F]">
+                              {formatShortDate(appt.testDate)} · {formatTime12h(appt.appointmentTime)}
+                            </p>
+                            <p className="text-[#77717B]">
+                              {rto?.code ?? 'RTO'} · {appt.licenceType} ({appt.vehicleClasses.join(', ')})
+                            </p>
+                          </div>
+                          <StatusLabel label={appt.status} tone={getRtoTestStatusTone(appt.status)} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Card>
+            </div>
+
+            {(learner.licence.renewalHistory?.length ?? 0) > 0 && (
+              <Card className="space-y-3">
+                <h3 className="font-display text-sm font-bold text-[#29242F]">
+                  Renewal History
+                </h3>
+                <div className="divide-y divide-[#F0ECE3]">
+                  {(learner.licence.renewalHistory ?? []).map((ren) => (
+                    <div key={ren.id} className="flex flex-wrap items-start justify-between gap-2 py-2.5 text-xs">
+                      <div>
+                        <p className="font-semibold text-[#29242F]">
+                          {ren.licenceType} Renewal — {ren.renewalApplicationNumber}
+                        </p>
+                        <p className="text-[#5B5560]">
+                          Previous: {maskSensitiveIdentifier(ren.previousLicenceNumber, canRevealSensitive)}{' '}
+                          ({formatShortDate(ren.previousIssueDate)} → {formatShortDate(ren.previousExpiryDate)})
+                        </p>
+                        {ren.updatedLicenceNumber && (
+                          <p className="text-[#22664E]">
+                            Updated: {maskSensitiveIdentifier(ren.updatedLicenceNumber, canRevealSensitive)}{' '}
+                            ({ren.updatedIssueDate ? formatShortDate(ren.updatedIssueDate) : '—'} →{' '}
+                            {ren.updatedExpiryDate ? formatShortDate(ren.updatedExpiryDate) : '—'})
+                          </p>
+                        )}
+                      </div>
+                      <StatusLabel label={ren.renewalStatus} tone={getRenewalStatusTone(ren.renewalStatus)} />
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+
+            <LicenceApplicationModal
+              open={newAppOpen}
+              onClose={() => setNewAppOpen(false)}
+              defaultLearnerId={learner.id}
+            />
+            <ApplicationTimelineModal
+              open={Boolean(timelineApp)}
+              onClose={() => setTimelineApp(null)}
+              application={
+                timelineApp
+                  ? licenceApplications.find((a) => a.id === timelineApp.id) ?? timelineApp
+                  : null
+              }
+              canManage={canManageLicences}
+              onRequestIssue={(app) => {
+                setTimelineApp(null);
+                setIssueApp(app);
+              }}
+            />
+            <IssueLicenceModal
+              open={Boolean(issueApp)}
+              onClose={() => setIssueApp(null)}
+              application={issueApp}
+            />
+            <ScheduleAppointmentModal
+              open={scheduleTestOpen}
+              onClose={() => setScheduleTestOpen(false)}
+              defaultLearnerId={learner.id}
+            />
+            <RenewalModal
+              open={renewalOpen}
+              onClose={() => setRenewalOpen(false)}
+              learner={learner}
+            />
+          </div>
+        );
+      })()}
+
+      {/* Tab 5: Documents */}
+      {tab === 'documents' && (
+        <DocumentManagerPanel
+          learnerId={learner.id}
+          learners={[learner]}
+          canManage={canManageLicences}
+          canRevealSensitive={canRevealSensitive}
+        />
       )}
 
-      {/* Tab 6: Payments */}
+      {/* Tab 6: Payments & Course Freeze */}
       {tab === 'payments' && (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard
-              label="Total Course Fee"
-              value={fin.totalFee}
+              label="Agreed Fee"
+              value={fin.agreedCourseFee}
               format={(n) => formatCurrency(n)}
+              delta={fin.discount > 0 ? `Discount: -${formatCurrency(fin.discount)}` : undefined}
+              deltaTone="success"
               icon={<CreditCard className="h-4 w-4" />}
               accentBg="bg-[#F2EEF7]"
               accentColor="text-[#49365F]"
             />
             <StatCard
+              label="Final Payable"
+              value={fin.finalPayable}
+              format={(n) => formatCurrency(n)}
+              delta={fin.taxAmount > 0 ? `Incl. tax ${formatCurrency(fin.taxAmount)}` : undefined}
+              deltaTone="neutral"
+              icon={<FileText className="h-4 w-4" />}
+              accentBg="bg-[#DFECF6]"
+              accentColor="text-[#2C5B7D]"
+            />
+            <StatCard
               label="Amount Paid"
               value={fin.paid}
               format={(n) => formatCurrency(n)}
+              delta={fin.refunded > 0 ? `Refunded ${formatCurrency(fin.refunded)}` : undefined}
+              deltaTone="neutral"
               icon={<CheckCircle2 className="h-4 w-4" />}
               accentBg="bg-[#DFF2EB]"
               accentColor="text-[#22664E]"
@@ -1384,6 +1814,8 @@ export const LearnerProfilePage: React.FC = () => {
               label="Remaining Balance"
               value={fin.balance}
               format={(n) => formatCurrency(n)}
+              delta={fin.status}
+              deltaTone={fin.balance > 0 ? 'warning' : 'success'}
               icon={<Wallet className="h-4 w-4" />}
               accentBg={fin.balance > 0 ? 'bg-[#FCECD2]' : 'bg-[#DFF2EB]'}
               accentColor={fin.balance > 0 ? 'text-[#8F5B0F]' : 'text-[#22664E]'}
@@ -1394,13 +1826,27 @@ export const LearnerProfilePage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CreditCard className="h-4 w-4 text-[#49365F]" />
-                <h2 className="font-display text-base font-bold text-[#29242F]">
-                  Invoices & Payment History
-                </h2>
+                <div>
+                  <h2 className="font-display text-base font-bold text-[#29242F]">
+                    Invoices, Receipts &amp; Payment History
+                  </h2>
+                  <p className="text-[11px] text-[#77717B]">
+                    Mock / demo manual ledger entries (INR ₹). Print invoices/receipts via browser PDF.
+                  </p>
+                </div>
               </div>
-              <Button size="sm" variant="primary" onClick={() => setPaymentModalOpen(true)}>
-                <Plus className="h-3.5 w-3.5" /> Record Payment
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {canRecordPay && fin.balance > 0 && (
+                  <Button size="sm" variant="secondary" onClick={() => setReminderOpen(true)}>
+                    <Bell className="h-3.5 w-3.5" /> Reminder Preview
+                  </Button>
+                )}
+                {canRecordPay && (
+                  <Button size="sm" variant="primary" onClick={() => setPaymentModalOpen(true)}>
+                    <Plus className="h-3.5 w-3.5" /> Record Payment
+                  </Button>
+                )}
+              </div>
             </div>
 
             {learnerPayments.length === 0 ? (
@@ -1421,21 +1867,26 @@ export const LearnerProfilePage: React.FC = () => {
                         {p.notes ? ` · ${p.notes}` : ''}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold tabular-nums text-[#29242F]">
                         {formatCurrency(p.amount)}
                       </span>
-                      <StatusLabel
-                        label={p.status}
-                        tone={
-                          p.status === 'Paid'
-                            ? 'success'
-                            : p.status === 'Refunded'
-                              ? 'neutral'
-                              : 'warning'
-                        }
-                      />
-                      {p.status === 'Pending' && (
+                      <StatusLabel label={p.status} tone={getPaymentStatusTone(p.status)} />
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDocState({ payment: p, mode: 'invoice' })}
+                      >
+                        Invoice
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDocState({ payment: p, mode: 'receipt' })}
+                      >
+                        <Receipt className="h-3.5 w-3.5" /> Receipt
+                      </Button>
+                      {canRecordPay && (p.status === 'Pending' || p.status === 'Overdue') && (
                         <Button
                           size="sm"
                           variant="primary"
@@ -1444,7 +1895,78 @@ export const LearnerProfilePage: React.FC = () => {
                           Mark Paid
                         </Button>
                       )}
+                      {isOwner && (p.status === 'Paid' || p.status === 'Partially Paid') && p.amount - (p.refundedAmount ?? 0) > 0 && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setRefundTarget(p)}
+                        >
+                          Refund
+                        </Button>
+                      )}
                     </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          {/* Payment Reminder Previews */}
+          <Card className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-[#29242F]">
+                Payment Reminder History (Mock Previews)
+              </h3>
+              <span className="text-[11px] text-[#77717B]">No external SMS/WhatsApp/email sent</span>
+            </div>
+            {learnerReminders.length === 0 ? (
+              <p className="text-xs text-[#77717B]">No reminder previews logged for this learner.</p>
+            ) : (
+              <div className="space-y-2">
+                {learnerReminders.map((rem) => (
+                  <div key={rem.id} className="rounded-xl bg-[#FAF7ED] p-3 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#29242F]">{rem.channel}</span>
+                      <StatusLabel label={rem.status} tone={getReminderStatusTone(rem.status)} />
+                    </div>
+                    <p className="text-[#5B5560]">{rem.messagePreview}</p>
+                    <p className="text-[11px] text-[#77717B]">
+                      Logged: {formatShortDate(rem.lastReminderDate ?? rem.createdAt)} · Balance: {formatCurrency(rem.outstandingBalance)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          {/* Course Freeze History */}
+          <Card className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-[#29242F]">
+                Course Freeze &amp; Resume History
+              </h3>
+              {learner.courseStatus === 'Active' && (
+                <Button size="sm" variant="purple" onClick={() => setFreezeModalOpen(true)}>
+                  <Snowflake className="h-3.5 w-3.5" /> Request Freeze
+                </Button>
+              )}
+            </div>
+            {learner.freezeHistory.length === 0 ? (
+              <p className="text-xs text-[#77717B]">No freeze requests recorded for this learner.</p>
+            ) : (
+              <div className="space-y-2">
+                {learner.freezeHistory.map((fr) => (
+                  <div key={fr.id} className="rounded-xl bg-[#FAF7ED] p-3 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#29242F]">
+                        {fr.reasonCategory ? `${fr.reasonCategory}: ` : ''}{fr.reason}
+                      </span>
+                      <StatusLabel label={fr.status} tone={getFreezeStatusTone(fr.status)} />
+                    </div>
+                    <p className="text-[#77717B] tabular-nums">
+                      {formatShortDate(fr.startDate)} → {formatShortDate(fr.actualResumeDate ?? fr.expectedResumeDate)}
+                    </p>
+                    {fr.decisionNote && <p className="text-[#5B5560]">Remarks: {fr.decisionNote}</p>}
                   </div>
                 ))}
               </div>
@@ -1587,113 +2109,44 @@ export const LearnerProfilePage: React.FC = () => {
         </form>
       </Modal>
 
-      <Modal
+      <RecordPaymentModal
         open={paymentModalOpen}
         onClose={() => setPaymentModalOpen(false)}
-        title="Record Learner Payment"
-      >
-        <form
-          onSubmit={paymentForm.handleSubmit((vals) => {
-            addPayment({
-              learnerId: learner.id,
-              courseId: learner.courseId,
-              amount: Number(vals.amount),
-              date: vals.date,
-              method: vals.method as PaymentMethod,
-              status: vals.status,
-              reference: vals.reference,
-              notes: vals.notes,
-            });
-            setPaymentModalOpen(false);
-          })}
-          className="space-y-3.5"
-          noValidate
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <InputField
-              label="Amount *"
-              type="number"
-              error={paymentForm.formState.errors.amount?.message}
-              {...paymentForm.register('amount')}
-            />
-            <InputField
-              label="Payment Date *"
-              type="date"
-              error={paymentForm.formState.errors.date?.message}
-              {...paymentForm.register('date')}
-            />
-            <SelectField
-              label="Method *"
-              options={['Card', 'UPI', 'Cash'].map((m) => ({ label: m, value: m }))}
-              {...paymentForm.register('method')}
-            />
-            <SelectField
-              label="Status *"
-              options={['Paid', 'Pending'].map((s) => ({ label: s, value: s }))}
-              {...paymentForm.register('status')}
-            />
-          </div>
-          <InputField
-            label="Reference Number *"
-            error={paymentForm.formState.errors.reference?.message}
-            {...paymentForm.register('reference')}
-          />
-          <TextareaField label="Notes" rows={2} {...paymentForm.register('notes')} />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setPaymentModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary">
-              Save Payment
-            </Button>
-          </div>
-        </form>
-      </Modal>
+        defaultLearnerId={learner.id}
+      />
 
-      <Modal
+      <RefundPaymentModal
+        payment={refundTarget}
+        onClose={() => setRefundTarget(null)}
+      />
+
+      <InvoiceReceiptModal
+        payment={docState?.payment ?? null}
+        mode={docState?.mode ?? 'invoice'}
+        onSwitchMode={(mode) => setDocState((prev) => (prev ? { ...prev, mode } : null))}
+        onClose={() => setDocState(null)}
+      />
+
+      <PaymentReminderModal
+        open={reminderOpen}
+        onClose={() => setReminderOpen(false)}
+        defaultLearnerId={learner.id}
+      />
+
+      <FreezeRequestModal
         open={freezeModalOpen}
         onClose={() => setFreezeModalOpen(false)}
-        title="Request Course Freeze"
-      >
-        <form
-          onSubmit={freezeForm.handleSubmit((vals) => {
-            requestCourseFreeze(learner.id, vals);
-            freezeForm.reset({ startDate: TODAY_ISO, expectedResumeDate: '2027-01-15', reason: '' });
-            setFreezeModalOpen(false);
-          })}
-          className="space-y-3.5"
-          noValidate
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <InputField
-              label="Start Date *"
-              type="date"
-              error={freezeForm.formState.errors.startDate?.message}
-              {...freezeForm.register('startDate')}
-            />
-            <InputField
-              label="Expected Resume *"
-              type="date"
-              error={freezeForm.formState.errors.expectedResumeDate?.message}
-              {...freezeForm.register('expectedResumeDate')}
-            />
-          </div>
-          <TextareaField
-            label="Reason *"
-            placeholder="e.g. Travel, exam schedule, medical recovery..."
-            error={freezeForm.formState.errors.reason?.message}
-            {...freezeForm.register('reason')}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setFreezeModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary">
-              Submit Request
-            </Button>
-          </div>
-        </form>
-      </Modal>
+        defaultLearnerId={learner.id}
+      />
+
+      <FreezeDecisionModal
+        open={Boolean(freezeDecision)}
+        learner={learner}
+        entry={freezeDecision?.entry ?? null}
+        mode={freezeDecision?.mode ?? 'freeze'}
+        initialDecision={freezeDecision?.initialDecision}
+        onClose={() => setFreezeDecision(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteDocTarget)}
@@ -1707,6 +2160,11 @@ export const LearnerProfilePage: React.FC = () => {
         description={`Are you sure you want to remove "${deleteDocTarget?.name ?? ''}" from ${learner.name}'s profile?`}
         confirmLabel="Remove"
         tone="danger"
+      />
+      <CompleteLessonModal
+        open={Boolean(completingBooking)}
+        booking={completingBooking}
+        onClose={() => setCompletingBooking(null)}
       />
     </div>
   );

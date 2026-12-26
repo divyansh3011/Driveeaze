@@ -27,17 +27,20 @@ import {
   formatCurrency,
   formatShortDate,
   formatTime12h,
+  getAffectedUpcomingBookings,
   getVehicleDocumentAlerts,
   getWeekDates,
+  hasPendingMaintenance,
   shiftIsoDate,
 } from '../../utils/domain';
 import { TODAY_ISO } from '../../services/mockData';
 import type {
+  Booking,
+  BreakdownRecord,
   ExpenseCategory,
   MaintenanceStatus,
   PaymentMethod,
   VehicleDocument,
-  VehicleStatus,
 } from '../../types';
 import {
   Button,
@@ -55,6 +58,7 @@ import {
 } from '../../components/common/UI';
 import { NewBookingModal } from '../../components/common/NewBookingModal';
 import { VehicleFormModal } from './VehicleFormModal';
+import { VehicleReplacementModal } from './VehicleReplacementModal';
 import {
   MAINTENANCE_STATUS_TONE,
   VEHICLE_STATUS_GUIDE,
@@ -119,6 +123,17 @@ export const VehicleDetailPage: React.FC = () => {
   const [breakdownModalOpen, setBreakdownModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [blockError, setBlockError] = useState<string | null>(null);
+  const [replacingBooking, setReplacingBooking] = useState<Booking | null>(null);
+  const [resolvingBreakdown, setResolvingBreakdown] = useState<BreakdownRecord | null>(null);
+  const [resolveForm, setResolveForm] = useState<{
+    maintenanceAction: string;
+    repairCost: string;
+    returnToAvailable: boolean;
+  }>({
+    maintenanceAction: '',
+    repairCost: '',
+    returnToAvailable: false,
+  });
 
   // Calendar week navigation
   const [weekAnchor, setWeekAnchor] = useState<string>(TODAY_ISO);
@@ -224,6 +239,8 @@ export const VehicleDetailPage: React.FC = () => {
   const assignedInstructors = instructors.filter((i) => i.assignedVehicleId === vehicle.id);
   const totalMaintSpend = vehicle.maintenanceHistory.reduce((s, m) => s + m.cost, 0);
   const openBreakdowns = vehicle.breakdownHistory.filter((b) => !b.resolved).length;
+  const affectedUpcomingBookings = getAffectedUpcomingBookings(bookings, vehicle.id, TODAY_ISO);
+  const pendingMaintState = hasPendingMaintenance(vehicle);
   const availableTransitions = VEHICLE_TRANSITIONS[vehicle.status];
 
   return (
@@ -348,6 +365,60 @@ export const VehicleDetailPage: React.FC = () => {
       </Card>
 
       {/* Alerts Strip */}
+      {(vehicle.status === 'Breakdown' || vehicle.status === 'Maintenance') &&
+        affectedUpcomingBookings.length > 0 && (
+          <div className="flex flex-col gap-3 rounded-2xl border border-[#D66B65]/40 bg-[#FAE2E0]/55 px-4 py-3.5 text-xs text-[#8C2F2A]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#9C3B36]" />
+                <div>
+                  <strong className="font-semibold">
+                    {affectedUpcomingBookings.length} upcoming booking
+                    {affectedUpcomingBookings.length === 1 ? '' : 's'} affected by {vehicle.status}
+                  </strong>
+                  <p className="mt-0.5 text-[11.5px]">
+                    Replace the assigned vehicle on each lesson below so learners stay scheduled without delays.
+                  </p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => navigate(`/vehicles/replace?vehicleId=${vehicle.id}`)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Open Swap Workflow
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {affectedUpcomingBookings.slice(0, 4).map((b) => {
+                const l = learners.find((x) => x.id === b.learnerId);
+                return (
+                  <div
+                    key={b.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#EBBFBB] bg-white px-3 py-2 text-[#29242F]"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold">
+                        {b.bookingCode ?? b.id} · {l?.name ?? 'Learner'}
+                      </div>
+                      <div className="text-[11px] tabular-nums text-[#77717B]">
+                        {formatShortDate(b.date)} · {formatTime12h(b.startTime)}–{formatTime12h(b.endTime)}
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => setReplacingBooking(b)}
+                    >
+                      Replace Vehicle
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
       {(docAlerts.total > 0 || serviceState.status === 'expired' || serviceState.status === 'critical') && (
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-[#D66B65]/35 bg-[#FAE2E0]/55 px-4 py-3 text-xs text-[#8C2F2A]">
           <div className="flex items-start gap-2.5">
@@ -926,11 +997,16 @@ export const VehicleDetailPage: React.FC = () => {
                           <Button
                             size="sm"
                             variant="soft"
-                            onClick={() =>
-                              resolveBreakdown(vehicle.id, b.id, { returnToAvailable: true })
-                            }
+                            onClick={() => {
+                              setResolveForm({
+                                maintenanceAction: b.maintenanceAction ?? '',
+                                repairCost: b.repairCost ? String(b.repairCost) : '',
+                                returnToAvailable: !pendingMaintState.hasPending,
+                              });
+                              setResolvingBreakdown(b);
+                            }}
                           >
-                            Mark Resolved
+                            Update Repair Status
                           </Button>
                         )}
                       </div>
@@ -960,6 +1036,46 @@ export const VehicleDetailPage: React.FC = () => {
                 );
               })}
             </div>
+          )}
+
+          {affectedUpcomingBookings.length > 0 && (
+            <Card className="space-y-3 border-[#E7A943]/45 bg-[#FCECD2]/30">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-bold text-[#6B4408]">
+                  Affected Upcoming Bookings ({affectedUpcomingBookings.length})
+                </h3>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => navigate(`/vehicles/replace?vehicleId=${vehicle.id}`)}
+                >
+                  Open Full Swap Page
+                </Button>
+              </div>
+              <div className="space-y-2">
+                {affectedUpcomingBookings.map((b) => {
+                  const l = learners.find((x) => x.id === b.learnerId);
+                  return (
+                    <div
+                      key={b.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAE5DC] bg-white px-3.5 py-2.5 text-xs"
+                    >
+                      <div>
+                        <div className="font-semibold text-[#29242F]">
+                          {b.bookingCode ?? b.id} · {l?.name ?? 'Learner'} — {b.lessonType}
+                        </div>
+                        <div className="text-[11px] tabular-nums text-[#77717B]">
+                          {formatShortDate(b.date)} · {formatTime12h(b.startTime)}–{formatTime12h(b.endTime)}
+                        </div>
+                      </div>
+                      <Button size="sm" variant="primary" onClick={() => setReplacingBooking(b)}>
+                        <RefreshCw className="h-3.5 w-3.5" /> Replace Vehicle
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
           )}
         </div>
       )}
@@ -1509,12 +1625,94 @@ export const VehicleDetailPage: React.FC = () => {
               onChange={(e) => setBreakdownForm({ ...breakdownForm, repairCost: e.target.value })}
             />
           </div>
+          {affectedUpcomingBookings.length > 0 && (
+            <div className="rounded-xl border border-[#E7A943]/45 bg-[#FCECD2]/55 p-3 text-xs text-[#6B4408]">
+              <strong>{affectedUpcomingBookings.length} upcoming booking(s)</strong> currently use this vehicle and will appear with a <strong>Replace Vehicle</strong> action after reporting.
+            </div>
+          )}
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setBreakdownModalOpen(false)}>Cancel</Button>
             <Button type="submit" variant="danger">Confirm Breakdown</Button>
           </div>
         </form>
       </Modal>
+
+      {/* Safe Breakdown Resolution Modal */}
+      <Modal
+        open={Boolean(resolvingBreakdown)}
+        onClose={() => setResolvingBreakdown(null)}
+        title="Resolve Breakdown & Update Status"
+        subtitle={
+          resolvingBreakdown
+            ? `${resolvingBreakdown.issue} (${formatShortDate(resolvingBreakdown.date)})`
+            : ''
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!resolvingBreakdown) return;
+            resolveBreakdown(vehicle.id, resolvingBreakdown.id, {
+              maintenanceAction: resolveForm.maintenanceAction.trim() || undefined,
+              repairCost: resolveForm.repairCost ? Number(resolveForm.repairCost) : undefined,
+              returnToAvailable: !pendingMaintState.hasPending && resolveForm.returnToAvailable,
+            });
+            setResolvingBreakdown(null);
+          }}
+          className="space-y-3.5"
+        >
+          <TextareaField
+            label="Repair / Maintenance Action Completed"
+            placeholder="Describe repairs completed and road-test confirmation..."
+            value={resolveForm.maintenanceAction}
+            onChange={(e) =>
+              setResolveForm({ ...resolveForm, maintenanceAction: e.target.value })
+            }
+          />
+          <InputField
+            label="Final Repair Cost (USD)"
+            type="number"
+            min="0"
+            value={resolveForm.repairCost}
+            onChange={(e) => setResolveForm({ ...resolveForm, repairCost: e.target.value })}
+          />
+          {pendingMaintState.hasPending ? (
+            <div className="rounded-xl border border-[#E7A943]/45 bg-[#FCECD2]/55 p-3 text-xs text-[#6B4408]">
+              <strong>Maintenance still pending:</strong> This vehicle has {pendingMaintState.count}{' '}
+              scheduled or in-progress maintenance record(s). It will remain in{' '}
+              <strong>Maintenance</strong> until all pending service items are completed.
+            </div>
+          ) : (
+            <label className="flex items-center gap-2 text-xs font-medium text-[#29242F] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={resolveForm.returnToAvailable}
+                onChange={(e) =>
+                  setResolveForm({ ...resolveForm, returnToAvailable: e.target.checked })
+                }
+                className="h-4 w-4 accent-[#49365F]"
+              />
+              Mark vehicle as Available for bookings (availability will be rechecked automatically)
+            </label>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setResolvingBreakdown(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Save Repair Update
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Direct Vehicle Replacement Modal for affected upcoming bookings */}
+      <VehicleReplacementModal
+        open={Boolean(replacingBooking)}
+        booking={replacingBooking}
+        onClose={() => setReplacingBooking(null)}
+        defaultReason={vehicle.status === 'Maintenance' ? 'Unexpected Maintenance' : 'Vehicle Breakdown'}
+      />
 
       {/* Add Expense Modal */}
       <Modal

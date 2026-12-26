@@ -23,6 +23,7 @@ import {
   AvailabilityPage,
   LessonsPage,
 } from './features/operations/OperationsPages';
+import { LessonDetailPage } from './features/lessons/LessonDetailPage';
 import {
   LicencesPage,
   LogbookPage,
@@ -30,7 +31,7 @@ import {
   ProgressSharePage,
   PublicProgressPage,
 } from './features/learning/LearningPages';
-import { ExpensesPage, PaymentsPage } from './features/finance/FinancePages';
+import { CourseFreezesPage, ExpensesPage, PaymentsPage } from './features/finance/FinancePages';
 import {
   ChatbotPage,
   FraudAlertsPage,
@@ -80,14 +81,17 @@ const AppRoutes: React.FC = () => (
     <Route path="/vehicles/replace" element={<ProtectedShell><VehicleReplacementPage /></ProtectedShell>} />
     <Route path="/vehicles/:id" element={<ProtectedShell><VehicleDetailPage /></ProtectedShell>} />
     <Route path="/lessons" element={<ProtectedShell><LessonsPage /></ProtectedShell>} />
+    <Route path="/lessons/:id" element={<ProtectedShell><LessonDetailPage /></ProtectedShell>} />
     <Route path="/availability" element={<ProtectedShell><AvailabilityPage /></ProtectedShell>} />
     <Route path="/courses" element={<ProtectedShell><CoursesPage /></ProtectedShell>} />
     <Route path="/courses/:id" element={<ProtectedShell><CourseDetailPage /></ProtectedShell>} />
     <Route path="/progress" element={<ProtectedShell><ProgressPage /></ProtectedShell>} />
     <Route path="/logbook" element={<ProtectedShell><LogbookPage /></ProtectedShell>} />
+    <Route path="/logbook/:learnerId" element={<ProtectedShell><LogbookPage /></ProtectedShell>} />
     <Route path="/licences" element={<ProtectedShell><LicencesPage /></ProtectedShell>} />
     <Route path="/sharing" element={<ProtectedShell><ProgressSharePage /></ProtectedShell>} />
     <Route path="/payments" element={<ProtectedShell><PaymentsPage /></ProtectedShell>} />
+    <Route path="/course-freezes" element={<ProtectedShell><CourseFreezesPage /></ProtectedShell>} />
     <Route path="/expenses" element={<ProtectedShell><ExpensesPage /></ProtectedShell>} />
     <Route path="/reports" element={<ProtectedShell><ReportsPage /></ProtectedShell>} />
     <Route path="/fraud-alerts" element={<ProtectedShell><FraudAlertsPage /></ProtectedShell>} />

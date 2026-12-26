@@ -12,20 +12,47 @@ export interface UserProfile {
 
 export type SkillName =
   | 'Steering'
-  | 'Braking'
   | 'Clutch'
   | 'Gear shifting'
+  | 'Braking'
   | 'Turning'
   | 'Reverse parking'
+  | 'Parallel parking'
   | 'Hill start'
+  | 'Road awareness'
   | 'Traffic awareness'
-  | 'Road signs';
+  | 'Road signs'
+  | 'Lane discipline';
+
+export type SkillStatus =
+  | 'Not Started'
+  | 'Learning'
+  | 'Improving'
+  | 'Proficient'
+  | 'Completed';
+
+export interface SkillAssessmentRecord {
+  id: string;
+  lessonId?: string;
+  skill: SkillName;
+  previousStatus?: SkillStatus;
+  status: SkillStatus;
+  score: number; // 0-100
+  feedback: string;
+  improvementArea?: string;
+  assessedBy: string;
+  assessedById?: string;
+  assessedAt: string; // YYYY-MM-DD
+}
 
 export interface SkillScore {
   skill: SkillName;
   score: number; // 0-100
+  status?: SkillStatus;
   notes: string;
+  improvementArea?: string;
   updatedAt: string;
+  history?: SkillAssessmentRecord[];
 }
 
 export interface PracticeTest {
@@ -37,16 +64,52 @@ export interface PracticeTest {
   status: 'Passed' | 'Needs Review';
 }
 
+export type LearnerDocumentCategory =
+  | 'ID Proof'
+  | 'Identity Proof'
+  | 'Medical Certificate'
+  | 'Learner Licence'
+  | 'Permanent Driving Licence'
+  | 'Address Proof'
+  | 'Application Receipt'
+  | 'Agreement'
+  | 'Other Supporting Document';
+
 export interface LearnerDocument {
   id: string;
   name: string;
-  type: 'ID Proof' | 'Medical Certificate' | 'Learner Licence' | 'Address Proof' | 'Agreement';
+  type: LearnerDocumentCategory;
   uploadedAt: string;
-  status: 'Verified' | 'Pending' | 'Expired';
+  status: 'Verified' | 'Pending' | 'Expired' | 'Rejected';
   fileSize: string;
+  remarks?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  expiryDate?: string;
+  isSensitive?: boolean;
+  isLocalMockUpload?: boolean;
+  mimeType?: string;
+  previewDataUrl?: string;
 }
 
 export type CourseStatus = 'Active' | 'Freeze Requested' | 'Frozen' | 'Completed';
+
+export type FreezeReasonCategory = 'Medical' | 'Personal' | 'Travel' | 'Emergency' | 'Other';
+
+export interface FreezeApprovalHistoryEntry {
+  id: string;
+  action:
+    | 'Freeze Requested'
+    | 'Freeze Approved'
+    | 'Freeze Rejected'
+    | 'Resume Requested'
+    | 'Resume Approved'
+    | 'Resume Rejected';
+  timestamp: string;
+  actor: string;
+  actorRole: UserRole;
+  note?: string;
+}
 
 export interface FreezeHistoryEntry {
   id: string;
@@ -54,8 +117,78 @@ export interface FreezeHistoryEntry {
   startDate: string;
   expectedResumeDate: string;
   reason: string;
-  status: 'Pending' | 'Approved' | 'Rejected' | 'Resumed';
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Resume Requested' | 'Resumed';
   decisionNote?: string;
+  // Phase 10 extended freeze & resume tracking
+  enrollmentId?: string;
+  courseId?: string;
+  reasonCategory?: FreezeReasonCategory;
+  additionalNotes?: string;
+  supportingDocumentName?: string;
+  supportingDocumentSize?: string;
+  requestedBy?: string;
+  requestedByRole?: UserRole;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  actualStartDate?: string;
+  resumeRequestedAt?: string;
+  resumeRequestedBy?: string;
+  resumeRequestNote?: string;
+  actualResumeDate?: string;
+  resumeReviewedBy?: string;
+  resumeReviewedAt?: string;
+  resumeDecisionNote?: string;
+  policySnapshot?: FreezePolicySettings;
+  approvalHistory?: FreezeApprovalHistoryEntry[];
+}
+
+export type VehicleClassCode = 'MCWG' | 'MCWOG' | 'LMV' | 'LMV-NT' | 'LMV-TR' | 'HMV' | 'TRANS';
+export type LicenceType = 'LL' | 'DL';
+
+export type LicenceApplicationStatus =
+  | 'Not Started'
+  | 'Documents Pending'
+  | 'Application Submitted'
+  | 'Application Under Review'
+  | 'Test Scheduled'
+  | 'Test Completed'
+  | 'Approved'
+  | 'Rejected'
+  | 'Licence Issued';
+
+export type RtoTestStatus =
+  | 'Scheduled'
+  | 'Confirmed'
+  | 'Completed'
+  | 'Passed'
+  | 'Failed'
+  | 'Cancelled'
+  | 'Rescheduled';
+
+export type RenewalStatus =
+  | 'Not Required'
+  | 'Due Soon'
+  | 'Renewal Pending'
+  | 'Submitted'
+  | 'Renewed';
+
+export interface LicenceRenewalRecord {
+  id: string;
+  licenceType: LicenceType;
+  previousLicenceNumber: string;
+  previousIssueDate: string;
+  previousExpiryDate: string;
+  renewalApplicationNumber: string;
+  renewalApplicationDate: string;
+  renewalStatus: RenewalStatus;
+  updatedLicenceNumber?: string;
+  updatedIssueDate?: string;
+  updatedExpiryDate?: string;
+  rtoId?: string;
+  rtoName?: string;
+  notes?: string;
+  recordedBy: string;
+  recordedAt: string;
 }
 
 export interface LicenceRecord {
@@ -67,6 +200,101 @@ export interface LicenceRecord {
   rtoTestDate?: string;
   rtoResult?: 'Pending' | 'Passed' | 'Failed' | 'Not Scheduled';
   rtoCenter?: string;
+  // Phase 9 LL & DL extended tracking
+  rtoId?: string;
+  vehicleClasses?: VehicleClassCode[];
+  llApplicationNumber?: string;
+  llApplicationDate?: string;
+  llApplicationStatus?: LicenceApplicationStatus;
+  dlNumber?: string;
+  dlApplicationNumber?: string;
+  dlApplicationDate?: string;
+  dlApplicationStatus?: LicenceApplicationStatus;
+  dlIssueDate?: string;
+  dlExpiryDate?: string;
+  dlTestDate?: string;
+  dlTestResult?: 'Pending' | 'Passed' | 'Failed' | 'Not Scheduled';
+  renewalStatus?: RenewalStatus;
+  renewalHistory?: LicenceRenewalRecord[];
+}
+
+export interface LicenceStatusHistoryEntry {
+  id: string;
+  status: LicenceApplicationStatus;
+  changedAt: string;
+  changedBy: string;
+  note?: string;
+}
+
+export interface RtoOffice {
+  id: string;
+  name: string;
+  code: string;
+  location: string;
+  address: string;
+  phone: string;
+  email: string;
+  supportedClasses: VehicleClassCode[];
+  appointmentHours: string;
+  slotDurationMinutes: number;
+  notes?: string;
+}
+
+export interface LicenceApplication {
+  id: string;
+  applicationNumber: string;
+  learnerId: string;
+  licenceType: LicenceType;
+  vehicleClasses: VehicleClassCode[];
+  rtoId: string;
+  applicationDate: string;
+  status: LicenceApplicationStatus;
+  linkedLlNumber?: string;
+  testDate?: string;
+  testResult?: 'Pending' | 'Passed' | 'Failed' | 'Not Scheduled';
+  issuedLicenceNumber?: string;
+  issueDate?: string;
+  expiryDate?: string;
+  notes?: string;
+  statusHistory: LicenceStatusHistoryEntry[];
+  createdBy: string;
+  updatedAt: string;
+}
+
+export interface RtoAppointmentHistoryEntry {
+  id: string;
+  action: 'Scheduled' | 'Confirmed' | 'Rescheduled' | 'Cancelled' | 'Result Recorded' | 'Updated';
+  previousDate?: string;
+  previousTime?: string;
+  newDate?: string;
+  newTime?: string;
+  status: RtoTestStatus;
+  timestamp: string;
+  actor: string;
+  note?: string;
+}
+
+export interface RtoAppointment {
+  id: string;
+  learnerId: string;
+  applicationId: string;
+  rtoId: string;
+  testDate: string;
+  appointmentTime: string;
+  licenceType: LicenceType;
+  vehicleClasses: VehicleClassCode[];
+  status: RtoTestStatus;
+  examinerNote?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  history: RtoAppointmentHistoryEntry[];
+}
+
+export interface ExpiryAlertThresholds {
+  firstReminderDays: number;
+  secondReminderDays: number;
+  criticalReminderDays: number;
 }
 
 export interface ShareConfig {
@@ -111,6 +339,8 @@ export interface Learner {
   sourceEnquiryId?: string;
   agreedCourseFee?: number;
   enrolledCourseName?: string;
+  courseDiscount?: number;
+  feeDueDate?: string;
 }
 
 export type EnquiryStatus =
@@ -333,6 +563,7 @@ export interface Vehicle {
 export type LessonType = 'Driving Lesson' | 'Assessment' | 'Highway Lesson' | 'Theory Class' | 'Mock Test';
 
 export type BookingStatus =
+  | 'Pending'
   | 'Scheduled'
   | 'Confirmed'
   | 'In Progress'
@@ -350,7 +581,9 @@ export interface BookingHistoryEntry {
     | 'Cancelled'
     | 'Completed'
     | 'Vehicle Replaced'
-    | 'Confirmed';
+    | 'Confirmed'
+    | 'Attendance Recorded'
+    | 'Report Corrected';
   timestamp: string;
   actor: string;
   summary: string;
@@ -358,6 +591,73 @@ export interface BookingHistoryEntry {
   previousStartTime?: string;
   previousEndTime?: string;
   reason?: string;
+}
+
+export type ReplacementReason =
+  | 'Vehicle Breakdown'
+  | 'Unexpected Maintenance'
+  | 'Vehicle Unavailable'
+  | 'Technical Problem'
+  | 'Other';
+
+export interface VehicleReplacementRecord {
+  id: string;
+  previousVehicleId: string;
+  replacementVehicleId: string;
+  reason: ReplacementReason;
+  description?: string;
+  replacedDate: string; // YYYY-MM-DD
+  replacedTime: string; // HH:MM
+  changedBy: string;
+  location?: string;
+}
+
+export type LessonAttendance = 'Pending' | 'Present' | 'Absent' | 'Late';
+
+export type PerformanceAssessment =
+  | 'Needs Practice'
+  | 'Developing'
+  | 'Satisfactory'
+  | 'Good'
+  | 'Excellent';
+
+export interface LessonSkillUpdate {
+  skill: SkillName;
+  status: SkillStatus;
+  score?: number;
+  feedback: string;
+  improvementArea?: string;
+}
+
+export interface LessonReportCorrection {
+  id: string;
+  correctedAt: string;
+  correctedBy: string;
+  reason: string;
+  previousFeedback: string;
+  updatedFeedback: string;
+  previousAssessment?: PerformanceAssessment;
+  updatedAssessment?: PerformanceAssessment;
+  previousRating?: number;
+  updatedRating?: number;
+}
+
+export interface LessonReport {
+  submittedAt: string;
+  submittedBy: string;
+  submittedById: string;
+  attendance: Exclude<LessonAttendance, 'Pending'>;
+  attendanceNote?: string;
+  lessonNotes: string;
+  overallFeedback: string;
+  strengths: string;
+  areasNeedingImprovement: string;
+  recommendedPractice: string;
+  performanceAssessment: PerformanceAssessment;
+  rating: number; // 1-5
+  skillsPracticed: SkillName[];
+  skillAssessments: LessonSkillUpdate[];
+  corrections?: LessonReportCorrection[];
 }
 
 export interface Booking {
@@ -374,7 +674,8 @@ export interface Booking {
   durationMinutes?: number;
   lessonType: LessonType;
   status: BookingStatus;
-  attendance: 'Pending' | 'Present' | 'Absent';
+  attendance: LessonAttendance;
+  attendanceNote?: string;
   pickupLocation: string;
   feedback?: string;
   rating?: number;
@@ -383,22 +684,58 @@ export interface Booking {
   cancellationReason?: string;
   cancelledAt?: string;
   rescheduledCount?: number;
+  createdAt?: string;
+  completedAt?: string;
+  completedBy?: string;
+  lessonReport?: LessonReport;
   history?: BookingHistoryEntry[];
+  replacementHistory?: VehicleReplacementRecord[];
 }
 
-export type PaymentMethod = 'Cash' | 'Card' | 'UPI';
+export type PaymentMethod = 'Cash' | 'UPI' | 'Bank Transfer' | 'Card' | 'Other';
+export type PaymentStatus = 'Paid' | 'Partially Paid' | 'Pending' | 'Overdue' | 'Refunded';
 
 export interface Payment {
   id: string;
   invoiceNumber: string;
+  receiptNumber?: string;
   learnerId: string;
   courseId: string;
+  enrollmentId?: string;
   amount: number;
   date: string;
+  dueDate?: string;
   method: PaymentMethod;
-  status: 'Paid' | 'Pending' | 'Refunded';
+  status: PaymentStatus;
   reference: string;
   notes?: string;
+  discount?: number;
+  taxAmount?: number;
+  refundedAmount?: number;
+  refundedAt?: string;
+  refundReason?: string;
+  recordedBy?: string;
+  updatedAt?: string;
+  isDemoMockRecord?: boolean;
+}
+
+export type PaymentReminderStatus = 'Draft' | 'Logged (Mock Sent)' | 'Acknowledged' | 'Resolved';
+export type PaymentReminderChannel = 'In-App Preview' | 'SMS Preview' | 'WhatsApp Preview' | 'Email Preview';
+
+export interface PaymentReminder {
+  id: string;
+  learnerId: string;
+  paymentId?: string;
+  outstandingBalance: number;
+  dueDate?: string;
+  channel: PaymentReminderChannel;
+  status: PaymentReminderStatus;
+  messagePreview: string;
+  createdAt: string;
+  createdBy: string;
+  lastReminderDate: string;
+  notes?: string;
+  isMockReminder: boolean;
 }
 
 export type ExpenseCategory = 'Fuel' | 'Maintenance' | 'Repairs' | 'Instructor Payments' | 'Insurance' | 'Other';
@@ -451,6 +788,25 @@ export interface NotificationItem {
   link?: string;
 }
 
+export interface FreezePolicySettings {
+  autoRefundOnFreeze: boolean;
+  waivePendingFeesOnFreeze: boolean;
+  autoExtendValidityOnFreeze: boolean;
+  maxFreezeDays: number;
+  allowLearnerFreezeRequest: boolean;
+  allowLearnerResumeRequest: boolean;
+  requireSupportingDocumentForMedical: boolean;
+  policySummaryNote: string;
+}
+
+export interface InvoiceTaxSettings {
+  taxEnabled: boolean;
+  taxLabel: string;
+  taxRatePercent: number;
+  schoolGstinOrRegNo?: string;
+  invoiceFooterNote: string;
+}
+
 export interface SchoolSettings {
   schoolName: string;
   tagline: string;
@@ -463,6 +819,8 @@ export interface SchoolSettings {
   maxDailyBookingsPerInstructor: number;
   cancellationWindowHours: number;
   allowOnlineRescheduling: boolean;
+  freezePolicy?: FreezePolicySettings;
+  invoiceTax?: InvoiceTaxSettings;
   notifications: {
     lessonReminders: boolean;
     vehicleBreakdown: boolean;

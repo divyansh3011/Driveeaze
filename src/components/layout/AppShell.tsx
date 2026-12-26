@@ -26,6 +26,7 @@ import {
   Settings,
   Share2,
   ShieldAlert,
+  Snowflake,
   TrendingUp,
   UserCheck,
   UserPlus,
@@ -62,11 +63,12 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/lessons', label: 'Lessons', icon: CheckSquare, roles: ['owner', 'staff', 'instructor', 'learner'], section: 'core' },
   { to: '/availability', label: 'Availability', icon: Clock, roles: ['owner', 'staff', 'instructor'], section: 'core' },
   { to: '/courses', label: 'Courses', icon: GraduationCap, roles: ['owner', 'staff', 'learner'], section: 'learning' },
-  { to: '/progress', label: 'Progress', icon: TrendingUp, roles: ['owner', 'instructor', 'learner'], section: 'learning' },
-  { to: '/logbook', label: 'Digital Logbook', icon: BookOpen, roles: ['owner', 'instructor', 'learner'], section: 'learning' },
-  { to: '/licences', label: 'Licence & RTO', icon: FileBadge2, roles: ['owner', 'staff', 'learner'], section: 'learning' },
+  { to: '/progress', label: 'Progress', icon: TrendingUp, roles: ['owner', 'staff', 'instructor', 'learner'], section: 'learning' },
+  { to: '/logbook', label: 'Digital Logbook', icon: BookOpen, roles: ['owner', 'staff', 'instructor', 'learner'], section: 'learning' },
+  { to: '/licences', label: 'Licence & RTO', icon: FileBadge2, roles: ['owner', 'staff', 'instructor', 'learner'], section: 'learning' },
   { to: '/sharing', label: 'Progress Share', icon: Share2, roles: ['owner', 'learner'], section: 'learning' },
   { to: '/payments', label: 'Payments', icon: CreditCard, roles: ['owner', 'staff', 'learner'], section: 'finance' },
+  { to: '/course-freezes', label: 'Course Freezes', icon: Snowflake, roles: ['owner', 'staff', 'learner'], section: 'finance' },
   { to: '/expenses', label: 'Expenses', icon: Receipt, roles: ['owner'], section: 'finance' },
   { to: '/reports', label: 'Reports', icon: BarChart3, roles: ['owner'], section: 'finance' },
   { to: '/fraud-alerts', label: 'Fraud Alerts', icon: ShieldAlert, roles: ['owner'], section: 'finance' },
@@ -91,6 +93,7 @@ const ROUTE_TITLES: Record<string, { title: string; breadcrumb: string }> = {
   '/licences': { title: 'Licence & RTO', breadcrumb: 'Compliance / Licences' },
   '/sharing': { title: 'Progress Sharing', breadcrumb: 'Learning / Share Link' },
   '/payments': { title: 'Payments & Invoices', breadcrumb: 'Finance / Payments' },
+  '/course-freezes': { title: 'Course Freezes', breadcrumb: 'Finance / Course Freezes' },
   '/expenses': { title: 'Expenses', breadcrumb: 'Finance / Expenses' },
   '/reports': { title: 'Reports & Analytics', breadcrumb: 'Intelligence / Reports' },
   '/fraud-alerts': { title: 'Fraud Alerts', breadcrumb: 'Intelligence / Review Queue' },
@@ -188,7 +191,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             ? { title: 'Instructor Profile', breadcrumb: 'Team / Instructors / Profile' }
             : location.pathname.startsWith('/vehicles/')
               ? { title: 'Vehicle Details', breadcrumb: 'Fleet / Vehicles / Details' }
-              : { title: 'FirstGear', breadcrumb: 'Workspace' });
+              : location.pathname.startsWith('/lessons/')
+                ? { title: 'Lesson Details', breadcrumb: 'Operations / Lessons / Details' }
+                : location.pathname.startsWith('/logbook/')
+                  ? { title: 'Digital Logbook', breadcrumb: 'Learning / Logbook' }
+                  : { title: 'FirstGear', breadcrumb: 'Workspace' });
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

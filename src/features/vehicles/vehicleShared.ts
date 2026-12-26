@@ -38,3 +38,19 @@ export const VEHICLE_TRANSITIONS: Record<VehicleStatus, VehicleStatus[]> = {
   Breakdown: ['Maintenance', 'Available', 'Inactive'],
   Inactive: ['Available', 'Maintenance'],
 };
+
+export const REPLACEMENT_REASONS: import('../../types').ReplacementReason[] = [
+  'Vehicle Breakdown',
+  'Unexpected Maintenance',
+  'Vehicle Unavailable',
+  'Technical Problem',
+  'Other',
+];
+
+export const REPLACEMENT_REASON_HINT: Record<import('../../types').ReplacementReason, string> = {
+  'Vehicle Breakdown': 'Marks the original vehicle as Breakdown and logs an incident record.',
+  'Unexpected Maintenance': 'Moves the original vehicle to Maintenance so it cannot accept new bookings.',
+  'Vehicle Unavailable': 'Reassigns this lesson while leaving the original vehicle status unchanged.',
+  'Technical Problem': 'Logs a technical issue and moves the lesson to a verified replacement.',
+  Other: 'Provide clear context below so the replacement audit trail stays complete.',
+};

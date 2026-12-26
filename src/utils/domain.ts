@@ -4,14 +4,36 @@ import type {
   BookingStatus,
   Course,
   Expense,
+  ExpiryAlertThresholds,
   FraudAlert,
+  FreezeHistoryEntry,
+  FreezePolicySettings,
   Instructor,
+  InvoiceTaxSettings,
   Learner,
+  LearnerDocument,
+  LearnerDocumentCategory,
   LeaveRequest,
+  LessonAttendance,
   LessonType,
+  LicenceApplication,
+  LicenceApplicationStatus,
   Payment,
+  PaymentMethod,
+  PaymentReminder,
+  PaymentStatus,
+  RenewalStatus,
+  RtoAppointment,
+  RtoOffice,
+  RtoTestStatus,
+  SkillAssessmentRecord,
+  SkillName,
   SkillScore,
+  SkillStatus,
+  UserRole,
   Vehicle,
+  VehicleClassCode,
+  VehicleReplacementRecord,
   WeeklyWorkingHours,
 } from '../types';
 
@@ -29,12 +51,13 @@ export function formatTime12h(hhmm: string): string {
   return `${hour12}:${String(m).padStart(2, '0')} ${suffix}`;
 }
 
-export function formatCurrency(amount: number, currency = 'USD'): string {
-  return new Intl.NumberFormat('en-US', {
+export function formatCurrency(amount: number, currency = 'INR'): string {
+  const locale = currency === 'INR' ? 'en-IN' : 'en-US';
+  return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency,
     maximumFractionDigits: 0,
-  }).format(amount);
+  }).format(Number.isFinite(amount) ? Math.round(amount) : 0);
 }
 
 export function formatShortDate(isoDate: string): string {
@@ -153,24 +176,124 @@ export function computeLicenceExpiryState(
 
 export interface LearnerFinanceSummary {
   totalFee: number;
+  agreedCourseFee: number;
+  discount: number;
+  taxAmount: number;
+  finalPayable: number;
   paid: number;
+  refunded: number;
   pending: number;
+  overdue: number;
   balance: number;
-  status: 'Paid' | 'Partial' | 'Pending';
+  status: PaymentStatus;
+  lastPaymentDate?: string;
+}
+
+export function roundMoney(value: number): number {
+  return Math.round((Number.isFinite(value) ? value : 0) * 100) / 100;
+}
+
+export function computeEffectivePaymentStatus(
+  payment: Pick<Payment, 'status' | 'dueDate' | 'date'>,
+  referenceDateIso = '2026-12-25',
+): PaymentStatus {
+  if (payment.status === 'Paid' || payment.status === 'Refunded' || payment.status === 'Partially Paid') {
+    return payment.status;
+  }
+  const effectiveDue = payment.dueDate ?? payment.date;
+  if (payment.status === 'Overdue' || (effectiveDue && effectiveDue < referenceDateIso)) {
+    return 'Overdue';
+  }
+  return 'Pending';
 }
 
 export function computeLearnerFinance(
   payments: Payment[],
   learnerId: string,
   totalFee: number,
+  options?: {
+    discount?: number;
+    taxRatePercent?: number;
+    taxEnabled?: boolean;
+    dueDate?: string;
+    referenceDateIso?: string;
+  },
 ): LearnerFinanceSummary {
-  const relevant = payments.filter((p) => p.learnerId === learnerId && p.status !== 'Refunded');
-  const paid = relevant.filter((p) => p.status === 'Paid').reduce((sum, p) => sum + p.amount, 0);
-  const pending = relevant.filter((p) => p.status === 'Pending').reduce((sum, p) => sum + p.amount, 0);
-  const balance = Math.max(0, totalFee - paid);
-  const status: LearnerFinanceSummary['status'] =
-    balance === 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Pending';
-  return { totalFee, paid, pending, balance, status };
+  const refDate = options?.referenceDateIso ?? '2026-12-25';
+  const learnerPayments = payments.filter((p) => p.learnerId === learnerId);
+  const agreedCourseFee = roundMoney(Math.max(0, totalFee));
+  const recordDiscountSum = learnerPayments.reduce((s, p) => s + (p.discount ?? 0), 0);
+  const discount = roundMoney(
+    Math.min(agreedCourseFee, Math.max(0, options?.discount ?? recordDiscountSum)),
+  );
+  const taxableBase = Math.max(0, agreedCourseFee - discount);
+  const taxAmount =
+    options?.taxEnabled && (options.taxRatePercent ?? 0) > 0
+      ? roundMoney((taxableBase * (options.taxRatePercent ?? 0)) / 100)
+      : 0;
+  const finalPayable = roundMoney(taxableBase + taxAmount);
+
+  const grossPaid = learnerPayments
+    .filter((p) => p.status === 'Paid' || p.status === 'Partially Paid')
+    .reduce((sum, p) => sum + p.amount, 0);
+  const refunded = learnerPayments.reduce((sum, p) => {
+    if (p.status === 'Refunded') return sum + (p.refundedAmount ?? p.amount);
+    return sum + (p.refundedAmount ?? 0);
+  }, 0);
+  const netPaid = roundMoney(Math.max(0, grossPaid - learnerPayments.reduce((s, p) => s + (p.status === 'Refunded' ? 0 : (p.refundedAmount ?? 0)), 0)));
+
+  const openPayments = learnerPayments.filter(
+    (p) => p.status === 'Pending' || p.status === 'Overdue',
+  );
+  const overdue = roundMoney(
+    openPayments
+      .filter((p) => computeEffectivePaymentStatus(p, refDate) === 'Overdue')
+      .reduce((sum, p) => sum + p.amount, 0),
+  );
+  const pending = roundMoney(
+    openPayments
+      .filter((p) => computeEffectivePaymentStatus(p, refDate) === 'Pending')
+      .reduce((sum, p) => sum + p.amount, 0),
+  );
+
+  const balance = roundMoney(Math.max(0, finalPayable - netPaid));
+  const lastPaymentDate = learnerPayments
+    .filter((p) => p.status === 'Paid' || p.status === 'Partially Paid')
+    .sort((a, b) => b.date.localeCompare(a.date))[0]?.date;
+
+  const hasOverdueRecord = overdue > 0 || Boolean(options?.dueDate && options.dueDate < refDate && balance > 0);
+  const onlyRefunded =
+    learnerPayments.length > 0 &&
+    learnerPayments.every((p) => p.status === 'Refunded') &&
+    netPaid === 0;
+
+  let status: PaymentStatus;
+  if (onlyRefunded) {
+    status = 'Refunded';
+  } else if (balance === 0 && (finalPayable === 0 || netPaid > 0)) {
+    status = 'Paid';
+  } else if (hasOverdueRecord && netPaid === 0) {
+    status = 'Overdue';
+  } else if (netPaid > 0 && balance > 0) {
+    status = hasOverdueRecord ? 'Overdue' : 'Partially Paid';
+  } else {
+    status = 'Pending';
+  }
+
+  return {
+    totalFee: finalPayable,
+    agreedCourseFee,
+    discount,
+    taxAmount,
+    finalPayable,
+    paid: netPaid,
+    refunded,
+    pending,
+    overdue,
+    balance,
+    status,
+    lastPaymentDate,
+  };
 }
 
 export function computeOverallSkillProgress(skills: SkillScore[]): number {
@@ -209,16 +332,45 @@ export function getCompatibleReplacements(
     .sort((a, b) => (a.compatibility === 'Exact Match' ? -1 : b.compatibility === 'Exact Match' ? 1 : 0));
 }
 
-export function computeRevenueSummary(payments: Payment[], expenses: Expense[]) {
-  const totalRevenue = payments
-    .filter((p) => p.status === 'Paid')
-    .reduce((sum, p) => sum + p.amount, 0);
-  const pendingPayments = payments
-    .filter((p) => p.status === 'Pending')
-    .reduce((sum, p) => sum + p.amount, 0);
-  const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
-  const netProfit = totalRevenue - totalExpenses;
-  return { totalRevenue, pendingPayments, totalExpenses, netProfit };
+export function computeRevenueSummary(
+  payments: Payment[],
+  expenses: Expense[],
+  referenceDateIso = '2026-12-25',
+) {
+  const totalRevenue = roundMoney(
+    payments
+      .filter((p) => p.status === 'Paid' || p.status === 'Partially Paid')
+      .reduce((sum, p) => sum + Math.max(0, p.amount - (p.refundedAmount ?? 0)), 0),
+  );
+  const pendingPayments = roundMoney(
+    payments
+      .filter((p) => {
+        const eff = computeEffectivePaymentStatus(p, referenceDateIso);
+        return eff === 'Pending' || eff === 'Overdue';
+      })
+      .reduce((sum, p) => sum + p.amount, 0),
+  );
+  const overduePayments = roundMoney(
+    payments
+      .filter((p) => computeEffectivePaymentStatus(p, referenceDateIso) === 'Overdue')
+      .reduce((sum, p) => sum + p.amount, 0),
+  );
+  const refundedPayments = roundMoney(
+    payments.reduce((sum, p) => {
+      if (p.status === 'Refunded') return sum + (p.refundedAmount ?? p.amount);
+      return sum + (p.refundedAmount ?? 0);
+    }, 0),
+  );
+  const totalExpenses = roundMoney(expenses.reduce((sum, e) => sum + e.amount, 0));
+  const netProfit = roundMoney(totalRevenue - totalExpenses);
+  return {
+    totalRevenue,
+    pendingPayments,
+    overduePayments,
+    refundedPayments,
+    totalExpenses,
+    netProfit,
+  };
 }
 
 export function getWeekDates(anchorIso: string): string[] {
@@ -1152,6 +1304,8 @@ export function getBookingStatusTone(
       return 'info';
     case 'Scheduled':
       return 'purple';
+    case 'Pending':
+      return 'warning';
     case 'In Progress':
       return 'warning';
     case 'Rescheduled':
@@ -1228,6 +1382,8 @@ export interface BookingValidationIssue {
   rule:
     | 'learner'
     | 'enrollment'
+    | 'remaining_lessons'
+    | 'past_date'
     | 'duration'
     | 'instructor'
     | 'availability'
@@ -1266,6 +1422,8 @@ export function validateComprehensiveBooking(
     bookings: Booking[];
     leaveRequests: LeaveRequest[];
     excludeBookingId?: string;
+    referenceDateIso?: string;
+    allowPastDate?: boolean;
   },
 ): ComprehensiveBookingValidationResult {
   const checks: BookingValidationIssue[] = [];
@@ -1298,6 +1456,48 @@ export function validateComprehensiveBooking(
     label: 'Active course enrollment',
     passed: enrollmentPassed,
     message: enrollmentMsg,
+  });
+
+  // Fixed lesson allowance check (enforced for new bookings when course is a fixed package)
+  const isFixedAllowance = Boolean(
+    course && course.pricingType !== 'Per Lesson' && learner && learner.totalLessons > 0,
+  );
+  const remainingCount = learner ? Math.max(0, learner.totalLessons - learner.completedLessons) : 0;
+  let remainingPassed = true;
+  let remainingMsg = 'No fixed lesson limit applies.';
+  if (learner && isFixedAllowance) {
+    if (!ctx.excludeBookingId && remainingCount <= 0) {
+      remainingPassed = false;
+      remainingMsg = `${learner.name} has completed all ${learner.totalLessons} included lessons in ${course?.name ?? 'this course'}.`;
+    } else {
+      remainingMsg = `${remainingCount} of ${learner.totalLessons} lessons remaining in ${course?.name ?? 'course'}.`;
+    }
+  }
+  checks.push({
+    rule: 'remaining_lessons',
+    label: 'Remaining lesson allowance',
+    passed: remainingPassed,
+    message: remainingMsg,
+  });
+
+  // Past-date prevention (disallowed for new bookings & reschedules unless explicitly exempted)
+  const refDate = ctx.referenceDateIso ?? '2026-12-25';
+  let pastDatePassed = true;
+  let pastDateMsg = candidate.date
+    ? `Date ${formatShortDate(candidate.date)} is eligible for scheduling.`
+    : 'Choose a lesson date.';
+  if (!candidate.date) {
+    pastDatePassed = false;
+    pastDateMsg = 'Please choose a lesson date.';
+  } else if (!ctx.allowPastDate && candidate.date < refDate) {
+    pastDatePassed = false;
+    pastDateMsg = `Past date (${formatShortDate(candidate.date)}) cannot be used. Pick ${formatShortDate(refDate)} or later.`;
+  }
+  checks.push({
+    rule: 'past_date',
+    label: 'Valid future / current date',
+    passed: pastDatePassed,
+    message: pastDateMsg,
   });
 
   const startMin = timeToMinutes(candidate.startTime || '00:00');
@@ -1557,6 +1757,1512 @@ export function getSuggestedTimeSlots(
       return { startTime, endTime, available: true };
     })
     .filter((item): item is { startTime: string; endTime: string; available: boolean; reason?: string } => Boolean(item));
+}
+
+/* ---------- Phase 7: Vehicle Replacement Management Rules ---------- */
+
+export function hasPendingMaintenance(vehicle: Pick<Vehicle, 'maintenanceHistory'>): {
+  hasPending: boolean;
+  count: number;
+  hasInProgress: boolean;
+} {
+  const pending = vehicle.maintenanceHistory.filter(
+    (m) => m.status === 'In Progress' || m.status === 'Scheduled',
+  );
+  return {
+    hasPending: pending.length > 0,
+    count: pending.length,
+    hasInProgress: pending.some((m) => m.status === 'In Progress'),
+  };
+}
+
+export function getMaintenanceSummaryLabel(vehicle: Pick<Vehicle, 'status' | 'maintenanceHistory'>): {
+  label: string;
+  tone: 'success' | 'warning' | 'danger';
+} {
+  const pending = hasPendingMaintenance(vehicle);
+  if (vehicle.status === 'Breakdown') {
+    return { label: 'Broken Down', tone: 'danger' };
+  }
+  if (vehicle.status === 'Maintenance' || pending.hasInProgress) {
+    return { label: 'Under Maintenance', tone: 'warning' };
+  }
+  if (pending.hasPending) {
+    return { label: `${pending.count} Scheduled Service`, tone: 'warning' };
+  }
+  return { label: 'Clear', tone: 'success' };
+}
+
+export function getAffectedUpcomingBookings(
+  bookings: Booking[],
+  vehicleId: string,
+  referenceDateIso = '2026-12-25',
+): Booking[] {
+  return bookings
+    .filter(
+      (b) =>
+        b.vehicleId === vehicleId &&
+        b.status !== 'Completed' &&
+        b.status !== 'Cancelled' &&
+        b.status !== 'No Show' &&
+        b.date >= referenceDateIso,
+    )
+    .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`));
+}
+
+export interface ReplacementEvaluation {
+  vehicle: Vehicle;
+  eligible: boolean;
+  compatibility: 'Exact Match' | 'Compatible' | 'Incompatible';
+  availabilityLabel: string;
+  availabilityTone: 'success' | 'warning' | 'danger' | 'neutral';
+  maintenanceLabel: string;
+  maintenanceTone: 'success' | 'warning' | 'danger';
+  reasons: string[];
+  warningNote?: string;
+}
+
+export interface ReplacementValidationContext {
+  booking?: Pick<Booking, 'id' | 'date' | 'startTime' | 'endTime' | 'lessonType' | 'vehicleId' | 'courseId' | 'instructorId'> | null;
+  originalVehicle?: Vehicle;
+  course?: Pick<Course, 'name' | 'vehicleType'>;
+  instructor?: Pick<Instructor, 'name' | 'vehicleSkills'>;
+  bookings: Booking[];
+}
+
+export function evaluateVehicleForReplacement(
+  candidate: Vehicle,
+  ctx: ReplacementValidationContext,
+): ReplacementEvaluation {
+  const reasons: string[] = [];
+  const orig = ctx.originalVehicle;
+  const booking = ctx.booking ?? null;
+  const lessonType: LessonType = booking?.lessonType ?? 'Driving Lesson';
+  const maintInfo = getMaintenanceSummaryLabel(candidate);
+  const pendingMaint = hasPendingMaintenance(candidate);
+
+  // 1. Cannot replace with itself
+  if (orig && candidate.id === orig.id) {
+    reasons.push('Same vehicle currently assigned to this booking.');
+  }
+
+  // 2. Status / operational eligibility
+  if (candidate.status === 'Inactive') {
+    reasons.push('Vehicle is Inactive and cannot be used as a replacement.');
+  } else if (candidate.status === 'Breakdown') {
+    reasons.push('Vehicle is currently Broken Down.');
+  } else if (candidate.status === 'Maintenance') {
+    reasons.push('Vehicle is currently Under Maintenance.');
+  } else if (pendingMaint.hasInProgress) {
+    reasons.push('Vehicle has in-progress maintenance that must be completed first.');
+  }
+
+  // 3. Compatibility check
+  let compatibility: ReplacementEvaluation['compatibility'] = 'Exact Match';
+  if (ctx.course) {
+    const courseCompat = checkCourseVehicleCompatibility(ctx.course, candidate, lessonType);
+    if (!courseCompat.compatible) {
+      compatibility = 'Incompatible';
+      reasons.push(courseCompat.reason ?? 'Vehicle is incompatible with the learner\'s course.');
+    } else if (orig && candidate.transmission !== orig.transmission) {
+      compatibility = 'Compatible';
+    }
+  } else if (orig && lessonType !== 'Theory Class') {
+    const origTwoWheeler = orig.vehicleCategory === 'Two-Wheeler';
+    const candTwoWheeler = candidate.vehicleCategory === 'Two-Wheeler';
+    if (origTwoWheeler !== candTwoWheeler) {
+      compatibility = 'Incompatible';
+      reasons.push(
+        `Category mismatch: lesson requires a ${origTwoWheeler ? 'Two-Wheeler' : 'four-wheeler'} vehicle.`,
+      );
+    } else if (candidate.transmission !== orig.transmission) {
+      compatibility = 'Incompatible';
+      reasons.push(
+        `${candidate.name} (${candidate.transmission}) does not match the original ${orig.transmission} transmission.`,
+      );
+    }
+  }
+
+  // Dual-control requirement for car practical training lessons
+  if (
+    lessonType !== 'Theory Class' &&
+    candidate.vehicleCategory !== 'Two-Wheeler' &&
+    !candidate.dualControls
+  ) {
+    compatibility = 'Incompatible';
+    reasons.push('Dual controls are required for practical car lessons.');
+  }
+
+  // 4. Duration-wide availability & overlapping bookings check
+  let availabilityLabel = 'Available';
+  let availabilityTone: ReplacementEvaluation['availabilityTone'] = 'success';
+
+  if (candidate.status === 'Inactive') {
+    availabilityLabel = 'Inactive';
+    availabilityTone = 'neutral';
+  } else if (candidate.status === 'Breakdown') {
+    availabilityLabel = 'Broken Down';
+    availabilityTone = 'danger';
+  } else if (candidate.status === 'Maintenance' || pendingMaint.hasInProgress) {
+    availabilityLabel = 'Maintenance';
+    availabilityTone = 'warning';
+  } else if (booking) {
+    const slotCheck = isVehicleAvailableForSlot(
+      candidate,
+      booking.date,
+      booking.startTime,
+      booking.endTime,
+      ctx.bookings,
+      booking.id,
+    );
+    if (!slotCheck.available) {
+      availabilityLabel = 'Occupied / Blocked';
+      availabilityTone = 'danger';
+      reasons.push(slotCheck.reason ?? 'Vehicle is not available for the complete lesson duration.');
+    } else {
+      availabilityLabel = `Free ${formatTime12h(booking.startTime)}–${formatTime12h(booking.endTime)}`;
+      availabilityTone = 'success';
+    }
+  }
+
+  // Soft warning if instructor isn't certified on the replacement vehicle (still enforce strictly when course != Theory)
+  let warningNote: string | undefined;
+  if (ctx.instructor && lessonType !== 'Theory Class') {
+    const instQual = checkInstructorCourseVehicleSkill(ctx.instructor, candidate, lessonType);
+    if (!instQual.qualified) {
+      reasons.push(instQual.reason ?? `${ctx.instructor.name} is not certified for this vehicle.`);
+      if (compatibility === 'Exact Match') compatibility = 'Incompatible';
+    }
+  }
+
+  if (reasons.length === 0 && pendingMaint.hasPending) {
+    warningNote = 'Has a future scheduled service; verify odometer before dispatch.';
+  }
+
+  const eligible = reasons.length === 0;
+  return {
+    vehicle: candidate,
+    eligible,
+    compatibility: eligible ? compatibility : 'Incompatible',
+    availabilityLabel,
+    availabilityTone,
+    maintenanceLabel: maintInfo.label,
+    maintenanceTone: maintInfo.tone,
+    reasons,
+    warningNote,
+  };
+}
+
+export function evaluateReplacementCandidates(
+  vehicles: Vehicle[],
+  ctx: ReplacementValidationContext,
+): ReplacementEvaluation[] {
+  return vehicles
+    .filter((v) => !ctx.originalVehicle || v.id !== ctx.originalVehicle.id)
+    .map((v) => evaluateVehicleForReplacement(v, ctx))
+    .sort((a, b) => {
+      if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+      if (a.eligible && b.eligible) {
+        if (a.compatibility === 'Exact Match' && b.compatibility !== 'Exact Match') return -1;
+        if (b.compatibility === 'Exact Match' && a.compatibility !== 'Exact Match') return 1;
+      }
+      return a.vehicle.name.localeCompare(b.vehicle.name);
+    });
+}
+
+export function validateVehicleReplacement(
+  replacementVehicle: Vehicle | undefined,
+  ctx: ReplacementValidationContext,
+): { valid: boolean; reason?: string; reasons: string[] } {
+  if (!replacementVehicle) {
+    return { valid: false, reason: 'Please select a replacement vehicle.', reasons: ['Please select a replacement vehicle.'] };
+  }
+  const evaluation = evaluateVehicleForReplacement(replacementVehicle, ctx);
+  if (!evaluation.eligible) {
+    return {
+      valid: false,
+      reason: evaluation.reasons[0],
+      reasons: evaluation.reasons,
+    };
+  }
+  return { valid: true, reasons: [] };
+}
+
+export function getBookingReplacementHistory(
+  booking: Pick<Booking, 'id' | 'vehicleId' | 'originalVehicleId' | 'date' | 'startTime' | 'replacementHistory'>,
+): VehicleReplacementRecord[] {
+  if (booking.replacementHistory && booking.replacementHistory.length > 0) {
+    return [...booking.replacementHistory].sort((a, b) =>
+      `${b.replacedDate} ${b.replacedTime}`.localeCompare(`${a.replacedDate} ${a.replacedTime}`),
+    );
+  }
+  // Graceful fallback for legacy records that only recorded originalVehicleId
+  if (booking.originalVehicleId && booking.originalVehicleId !== booking.vehicleId) {
+    return [
+      {
+        id: `legacy-rep-${booking.id}`,
+        previousVehicleId: booking.originalVehicleId,
+        replacementVehicleId: booking.vehicleId,
+        reason: 'Vehicle Breakdown',
+        description: 'Recorded prior to detailed replacement log.',
+        replacedDate: booking.date,
+        replacedTime: booking.startTime,
+        changedBy: 'Dispatch',
+      },
+    ];
+  }
+  return [];
+}
+
+/* ---------- Phase 8: Lesson Progress & Digital Learner Logbook Rules ---------- */
+
+export interface SkillCatalogItem {
+  key: SkillName;
+  label: string;
+  category: 'Vehicle Control' | 'Maneuvers' | 'Road Sense';
+}
+
+export const SKILL_CATALOG: SkillCatalogItem[] = [
+  { key: 'Steering', label: 'Steering Control', category: 'Vehicle Control' },
+  { key: 'Clutch', label: 'Clutch Control', category: 'Vehicle Control' },
+  { key: 'Gear shifting', label: 'Gear Shifting', category: 'Vehicle Control' },
+  { key: 'Braking', label: 'Braking', category: 'Vehicle Control' },
+  { key: 'Turning', label: 'Turning', category: 'Maneuvers' },
+  { key: 'Reverse parking', label: 'Reverse Parking', category: 'Maneuvers' },
+  { key: 'Parallel parking', label: 'Parallel Parking', category: 'Maneuvers' },
+  { key: 'Hill start', label: 'Hill Start', category: 'Maneuvers' },
+  { key: 'Road awareness', label: 'Road Awareness', category: 'Road Sense' },
+  { key: 'Traffic awareness', label: 'Traffic Rules', category: 'Road Sense' },
+  { key: 'Road signs', label: 'Road Signs', category: 'Road Sense' },
+  { key: 'Lane discipline', label: 'Lane Discipline', category: 'Road Sense' },
+];
+
+export const ALL_SKILL_KEYS: SkillName[] = SKILL_CATALOG.map((item) => item.key);
+
+export function getSkillLabel(skill: SkillName): string {
+  return SKILL_CATALOG.find((item) => item.key === skill)?.label ?? skill;
+}
+
+export function deriveSkillStatusFromScore(score: number): SkillStatus {
+  if (score <= 15) return 'Not Started';
+  if (score < 45) return 'Learning';
+  if (score < 70) return 'Improving';
+  if (score < 90) return 'Proficient';
+  return 'Completed';
+}
+
+export function defaultScoreForSkillStatus(status: SkillStatus): number {
+  switch (status) {
+    case 'Not Started':
+      return 10;
+    case 'Learning':
+      return 35;
+    case 'Improving':
+      return 60;
+    case 'Proficient':
+      return 80;
+    case 'Completed':
+      return 95;
+  }
+}
+
+export function getSkillStatusTone(
+  status: SkillStatus,
+): 'neutral' | 'info' | 'warning' | 'purple' | 'success' {
+  switch (status) {
+    case 'Not Started':
+      return 'neutral';
+    case 'Learning':
+      return 'info';
+    case 'Improving':
+      return 'warning';
+    case 'Proficient':
+      return 'purple';
+    case 'Completed':
+      return 'success';
+  }
+}
+
+export function getSkillStatusColor(status: SkillStatus): string {
+  switch (status) {
+    case 'Not Started':
+      return '#B7B0C0';
+    case 'Learning':
+      return '#5D91B7';
+    case 'Improving':
+      return '#E7A943';
+    case 'Proficient':
+      return '#49365F';
+    case 'Completed':
+      return '#3D9877';
+  }
+}
+
+export function getAttendanceTone(
+  attendance: LessonAttendance,
+): 'success' | 'warning' | 'danger' | 'neutral' {
+  switch (attendance) {
+    case 'Present':
+      return 'success';
+    case 'Late':
+      return 'warning';
+    case 'Absent':
+      return 'danger';
+    default:
+      return 'neutral';
+  }
+}
+
+export function normalizeLearnerSkills(
+  existing: SkillScore[] = [],
+  referenceDateIso = '2026-12-25',
+): SkillScore[] {
+  const byKey = new Map<SkillName, SkillScore>();
+  for (const s of existing) {
+    byKey.set(s.skill, s);
+  }
+  return SKILL_CATALOG.map((meta) => {
+    const found = byKey.get(meta.key);
+    if (found) {
+      const status = found.status ?? deriveSkillStatusFromScore(found.score);
+      return {
+        ...found,
+        status,
+        history: found.history ?? [],
+      };
+    }
+    return {
+      skill: meta.key,
+      score: 10,
+      status: 'Not Started',
+      notes: 'Not yet evaluated in a practical lesson.',
+      updatedAt: referenceDateIso,
+      history: [],
+    };
+  });
+}
+
+export function computeSkillProficiencySummary(skills: SkillScore[]): {
+  total: number;
+  completed: number;
+  proficient: number;
+  improving: number;
+  learning: number;
+  notStarted: number;
+  averageScore: number;
+  label: string;
+} {
+  const normalized = normalizeLearnerSkills(skills);
+  const completed = normalized.filter((s) => s.status === 'Completed').length;
+  const proficient = normalized.filter((s) => s.status === 'Proficient').length;
+  const improving = normalized.filter((s) => s.status === 'Improving').length;
+  const learning = normalized.filter((s) => s.status === 'Learning').length;
+  const notStarted = normalized.filter((s) => s.status === 'Not Started').length;
+  const averageScore = computeOverallSkillProgress(normalized);
+
+  let label = 'Foundational';
+  if (completed + proficient >= 9) label = 'Test Ready';
+  else if (completed + proficient >= 5) label = 'Progressing Strongly';
+  else if (improving + proficient + completed >= 4) label = 'Building Consistency';
+
+  return {
+    total: normalized.length,
+    completed,
+    proficient,
+    improving,
+    learning,
+    notStarted,
+    averageScore,
+    label,
+  };
+}
+
+export function canActorModifyLesson(
+  role: UserRole,
+  actorId: string,
+  booking: Pick<Booking, 'instructorId'>,
+): { allowed: boolean; reason?: string } {
+  if (role === 'owner') return { allowed: true };
+  if (role === 'instructor') {
+    if (booking.instructorId === actorId) return { allowed: true };
+    return {
+      allowed: false,
+      reason: 'Only the assigned instructor can update attendance, complete this lesson, or submit its report.',
+    };
+  }
+  if (role === 'staff') {
+    return {
+      allowed: false,
+      reason: 'Front desk staff have read-only access to lesson evaluations. Assigned instructors submit lesson reports.',
+    };
+  }
+  return {
+    allowed: false,
+    reason: 'Learners have read-only access to their own lesson records and feedback.',
+  };
+}
+
+export function canActorCorrectLessonReport(
+  role: UserRole,
+  actorId: string,
+  booking: Pick<Booking, 'instructorId' | 'status' | 'lessonReport'>,
+): { allowed: boolean; reason?: string } {
+  if (booking.status !== 'Completed' || !booking.lessonReport) {
+    return { allowed: false, reason: 'Submit a lesson report before issuing a correction.' };
+  }
+  return canActorModifyLesson(role, actorId, booking);
+}
+
+export function canCompleteLesson(
+  booking: Pick<Booking, 'status' | 'attendance' | 'lessonReport'>,
+  nextAttendance?: LessonAttendance,
+): { allowed: boolean; reason?: string } {
+  if (booking.status === 'Cancelled') {
+    return { allowed: false, reason: 'Cancelled lessons cannot be marked completed.' };
+  }
+  if (booking.status === 'Completed') {
+    return {
+      allowed: false,
+      reason: 'This lesson is already completed. Duplicate lesson completion is prevented; use the report correction workflow to amend feedback.',
+    };
+  }
+  const effectiveAttendance = nextAttendance ?? booking.attendance;
+  if (effectiveAttendance === 'Absent') {
+    return {
+      allowed: false,
+      reason: 'Absent lessons cannot be counted as completed. Record attendance as Absent instead.',
+    };
+  }
+  if (effectiveAttendance === 'Pending') {
+    return {
+      allowed: false,
+      reason: 'Please record learner attendance (Present or Late) before completing this lesson.',
+    };
+  }
+  return { allowed: true };
+}
+
+export function getAccessibleLearners(
+  role: UserRole,
+  actorId: string,
+  learners: Learner[],
+  bookings: Booking[],
+): Learner[] {
+  if (role === 'owner' || role === 'staff') return learners;
+  if (role === 'learner') {
+    return learners.filter((l) => l.id === actorId);
+  }
+  // instructor: assigned learners directly or via scheduled/past bookings
+  const assignedIds = new Set(
+    bookings.filter((b) => b.instructorId === actorId).map((b) => b.learnerId),
+  );
+  return learners.filter((l) => l.instructorId === actorId || assignedIds.has(l.id));
+}
+
+export function getAccessibleBookings(
+  role: UserRole,
+  actorId: string,
+  bookings: Booking[],
+): Booking[] {
+  if (role === 'owner' || role === 'staff') return bookings;
+  if (role === 'learner') return bookings.filter((b) => b.learnerId === actorId);
+  return bookings.filter((b) => b.instructorId === actorId);
+}
+
+export function canViewLearnerLogbook(
+  role: UserRole,
+  actorId: string,
+  learner: Pick<Learner, 'id' | 'instructorId'>,
+  bookings: Booking[],
+): boolean {
+  if (role === 'owner' || role === 'staff') return true;
+  if (role === 'learner') return learner.id === actorId;
+  if (learner.instructorId === actorId) return true;
+  return bookings.some((b) => b.learnerId === learner.id && b.instructorId === actorId);
+}
+
+export function isPendingLessonReport(
+  booking: Pick<Booking, 'date' | 'status' | 'attendance' | 'lessonReport'>,
+  referenceDateIso = '2026-12-25',
+): boolean {
+  if (booking.status === 'Cancelled' || booking.status === 'No Show') return false;
+  if (booking.attendance === 'Absent') return false;
+  if (booking.status === 'Completed' && booking.lessonReport) return false;
+  if (booking.status === 'Completed' && !booking.lessonReport) return true;
+  return booking.date <= referenceDateIso;
+}
+
+export interface LearnerLogbookStats {
+  totalCourseLessons: number;
+  totalScheduled: number;
+  completedLessons: number;
+  remainingLessons: number;
+  cancelledLessons: number;
+  upcomingLessons: number;
+  pendingReportCount: number;
+  courseProgressPct: number;
+  attendanceSummary: {
+    present: number;
+    late: number;
+    absent: number;
+    pending: number;
+  };
+  trainingStatus: Learner['courseStatus'];
+}
+
+export function computeLearnerLogbookStats(
+  learner: Pick<Learner, 'id' | 'completedLessons' | 'totalLessons' | 'courseStatus'>,
+  bookings: Booking[],
+  course?: Pick<Course, 'totalLessons'>,
+  referenceDateIso = '2026-12-25',
+): LearnerLogbookStats {
+  const mine = bookings.filter((b) => b.learnerId === learner.id);
+  const cancelledLessons = mine.filter((b) => b.status === 'Cancelled').length;
+  const completedBookingRecords = mine.filter(
+    (b) => b.status === 'Completed' && b.attendance !== 'Absent',
+  ).length;
+  const totalScheduled = mine.filter((b) => b.status !== 'Cancelled').length;
+  const upcomingLessons = mine.filter(
+    (b) =>
+      b.status !== 'Cancelled' &&
+      b.status !== 'Completed' &&
+      b.status !== 'No Show' &&
+      b.date >= referenceDateIso,
+  ).length;
+  const pendingReportCount = mine.filter((b) => isPendingLessonReport(b, referenceDateIso)).length;
+
+  const totalCourseLessons =
+    learner.totalLessons > 0 ? learner.totalLessons : course?.totalLessons ?? 0;
+
+  // Never count cancelled or absent lessons as completed; use enrollment count if prior lessons predate bookings
+  const completedLessons = Math.min(
+    totalCourseLessons || Math.max(learner.completedLessons, completedBookingRecords),
+    Math.max(learner.completedLessons, completedBookingRecords),
+  );
+  const remainingLessons = Math.max(0, totalCourseLessons - completedLessons);
+  const courseProgressPct =
+    totalCourseLessons > 0
+      ? Math.min(100, Math.round((completedLessons / totalCourseLessons) * 100))
+      : 0;
+
+  const attendanceSummary = {
+    present: mine.filter((b) => b.status !== 'Cancelled' && b.attendance === 'Present').length,
+    late: mine.filter((b) => b.status !== 'Cancelled' && b.attendance === 'Late').length,
+    absent: mine.filter((b) => b.status !== 'Cancelled' && b.attendance === 'Absent').length,
+    pending: mine.filter(
+      (b) => b.status !== 'Cancelled' && b.status !== 'No Show' && b.attendance === 'Pending',
+    ).length,
+  };
+
+  return {
+    totalCourseLessons,
+    totalScheduled,
+    completedLessons,
+    remainingLessons,
+    cancelledLessons,
+    upcomingLessons,
+    pendingReportCount,
+    courseProgressPct,
+    attendanceSummary,
+    trainingStatus: learner.courseStatus,
+  };
+}
+
+export interface LogbookTimelineEntry {
+  lessonNumber: number;
+  booking: Booking;
+}
+
+export function getLearnerLessonTimeline(
+  learnerId: string,
+  bookings: Booking[],
+): LogbookTimelineEntry[] {
+  const mine = bookings
+    .filter((b) => b.learnerId === learnerId)
+    .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`));
+  return mine.map((booking, idx) => ({
+    lessonNumber: idx + 1,
+    booking,
+  }));
+}
+
+export function getLearnerSkillHistoryList(
+  skills: SkillScore[],
+  skillKey?: SkillName,
+): SkillAssessmentRecord[] {
+  const records: SkillAssessmentRecord[] = [];
+  for (const s of skills) {
+    if (skillKey && s.skill !== skillKey) continue;
+    if (s.history && s.history.length > 0) {
+      records.push(...s.history);
+    }
+  }
+  return records.sort((a, b) => b.assessedAt.localeCompare(a.assessedAt));
+}
+
+/* ---------- Phase 9: Driving Licence & RTO Management Rules ---------- */
+
+export const LICENCE_WORKFLOW_STAGES: LicenceApplicationStatus[] = [
+  'Not Started',
+  'Documents Pending',
+  'Application Submitted',
+  'Application Under Review',
+  'Test Scheduled',
+  'Test Completed',
+  'Approved',
+  'Rejected',
+  'Licence Issued',
+];
+
+export const VALID_LICENCE_TRANSITIONS: Record<LicenceApplicationStatus, LicenceApplicationStatus[]> = {
+  'Not Started': ['Documents Pending', 'Application Submitted'],
+  'Documents Pending': ['Application Submitted', 'Rejected'],
+  'Application Submitted': ['Application Under Review', 'Documents Pending', 'Rejected'],
+  'Application Under Review': ['Test Scheduled', 'Documents Pending', 'Rejected'],
+  'Test Scheduled': ['Test Completed', 'Application Under Review', 'Rejected'],
+  'Test Completed': ['Approved', 'Rejected', 'Test Scheduled'],
+  Approved: ['Licence Issued', 'Rejected'],
+  Rejected: ['Documents Pending', 'Application Submitted', 'Test Scheduled'],
+  'Licence Issued': [],
+};
+
+export interface VehicleClassOption {
+  code: VehicleClassCode;
+  label: string;
+  description: string;
+}
+
+export const VEHICLE_CLASS_OPTIONS: VehicleClassOption[] = [
+  { code: 'MCWOG', label: 'MCWOG', description: 'Motorcycle Without Gear (Scooter / Moped)' },
+  { code: 'MCWG', label: 'MCWG', description: 'Motorcycle With Gear' },
+  { code: 'LMV', label: 'LMV', description: 'Light Motor Vehicle (General)' },
+  { code: 'LMV-NT', label: 'LMV-NT', description: 'Light Motor Vehicle (Non-Transport / Private Car)' },
+  { code: 'LMV-TR', label: 'LMV-TR', description: 'Light Motor Vehicle (Transport / Commercial)' },
+  { code: 'HMV', label: 'HMV', description: 'Heavy Motor Vehicle' },
+  { code: 'TRANS', label: 'TRANS', description: 'Transport Vehicle Endorsement' },
+];
+
+export const DEFAULT_EXPIRY_THRESHOLDS: ExpiryAlertThresholds = {
+  firstReminderDays: 90,
+  secondReminderDays: 30,
+  criticalReminderDays: 7,
+};
+
+export const DOCUMENT_CATEGORIES: LearnerDocumentCategory[] = [
+  'ID Proof',
+  'Identity Proof',
+  'Medical Certificate',
+  'Learner Licence',
+  'Permanent Driving Licence',
+  'Address Proof',
+  'Application Receipt',
+  'Agreement',
+  'Other Supporting Document',
+];
+
+export function getLicenceStageTone(
+  status: LicenceApplicationStatus,
+): 'neutral' | 'info' | 'warning' | 'purple' | 'success' | 'danger' {
+  switch (status) {
+    case 'Not Started':
+      return 'neutral';
+    case 'Documents Pending':
+      return 'warning';
+    case 'Application Submitted':
+    case 'Application Under Review':
+      return 'info';
+    case 'Test Scheduled':
+    case 'Test Completed':
+      return 'purple';
+    case 'Approved':
+    case 'Licence Issued':
+      return 'success';
+    case 'Rejected':
+      return 'danger';
+  }
+}
+
+export function getRtoTestStatusTone(
+  status: RtoTestStatus,
+): 'neutral' | 'info' | 'warning' | 'purple' | 'success' | 'danger' {
+  switch (status) {
+    case 'Scheduled':
+      return 'purple';
+    case 'Confirmed':
+      return 'info';
+    case 'Completed':
+      return 'neutral';
+    case 'Passed':
+      return 'success';
+    case 'Failed':
+    case 'Cancelled':
+      return 'danger';
+    case 'Rescheduled':
+      return 'warning';
+  }
+}
+
+export function getDocumentStatusTone(
+  status: LearnerDocument['status'],
+): 'success' | 'warning' | 'danger' {
+  switch (status) {
+    case 'Verified':
+      return 'success';
+    case 'Pending':
+      return 'warning';
+    case 'Expired':
+    case 'Rejected':
+      return 'danger';
+  }
+}
+
+export function getRenewalStatusTone(
+  status: RenewalStatus,
+): 'neutral' | 'warning' | 'info' | 'success' {
+  switch (status) {
+    case 'Not Required':
+      return 'neutral';
+    case 'Due Soon':
+    case 'Renewal Pending':
+      return 'warning';
+    case 'Submitted':
+      return 'info';
+    case 'Renewed':
+      return 'success';
+  }
+}
+
+export function canActorManageLicences(role: UserRole): boolean {
+  return role === 'owner' || role === 'staff';
+}
+
+export function getAccessibleLicenceApplications(
+  role: UserRole,
+  actorId: string,
+  applications: LicenceApplication[],
+  learners: Learner[],
+  bookings: Booking[],
+): LicenceApplication[] {
+  if (role === 'owner' || role === 'staff') return applications;
+  const accessibleLearnerIds = new Set(
+    getAccessibleLearners(role, actorId, learners, bookings).map((l) => l.id),
+  );
+  return applications.filter((a) => accessibleLearnerIds.has(a.learnerId));
+}
+
+export function getAccessibleRtoAppointments(
+  role: UserRole,
+  actorId: string,
+  appointments: RtoAppointment[],
+  learners: Learner[],
+  bookings: Booking[],
+): RtoAppointment[] {
+  if (role === 'owner' || role === 'staff') return appointments;
+  const accessibleLearnerIds = new Set(
+    getAccessibleLearners(role, actorId, learners, bookings).map((l) => l.id),
+  );
+  return appointments.filter((a) => accessibleLearnerIds.has(a.learnerId));
+}
+
+export function maskSensitiveIdentifier(value: string | undefined, reveal = false): string {
+  if (!value) return '—';
+  const trimmed = value.trim();
+  if (reveal || trimmed.length <= 4) return trimmed;
+  const visible = trimmed.slice(-4);
+  const maskedLen = Math.max(4, trimmed.length - 4);
+  return `${'•'.repeat(Math.min(8, maskedLen))}${visible}`;
+}
+
+export function isDuplicateApplicationNumber(
+  appNumber: string,
+  applications: Pick<LicenceApplication, 'id' | 'applicationNumber'>[],
+  excludeId?: string,
+): boolean {
+  const normalized = appNumber.trim().toUpperCase();
+  if (!normalized) return false;
+  return applications.some(
+    (a) => a.id !== excludeId && a.applicationNumber.trim().toUpperCase() === normalized,
+  );
+}
+
+export function validateLicenceDates(
+  issueDate: string,
+  expiryDate: string,
+): { valid: boolean; reason?: string } {
+  if (!issueDate || !expiryDate) {
+    return { valid: false, reason: 'Both issue date and expiry date are required.' };
+  }
+  const issueTs = new Date(`${issueDate}T00:00:00Z`).getTime();
+  const expiryTs = new Date(`${expiryDate}T00:00:00Z`).getTime();
+  if (Number.isNaN(issueTs) || Number.isNaN(expiryTs)) {
+    return { valid: false, reason: 'Please enter valid calendar dates.' };
+  }
+  if (expiryTs <= issueTs) {
+    return { valid: false, reason: 'Expiry date must be later than the issue date.' };
+  }
+  return { valid: true };
+}
+
+export function doesRtoSupportClasses(
+  rto: Pick<RtoOffice, 'supportedClasses'> | undefined,
+  classes: VehicleClassCode[],
+): { supported: boolean; unsupportedClasses: VehicleClassCode[] } {
+  if (!rto) return { supported: false, unsupportedClasses: classes };
+  const unsupportedClasses = classes.filter((c) => !rto.supportedClasses.includes(c));
+  return { supported: unsupportedClasses.length === 0, unsupportedClasses };
+}
+
+export function canTransitionApplicationStatus(
+  current: LicenceApplicationStatus,
+  next: LicenceApplicationStatus,
+  options?: {
+    hasPassedTest?: boolean;
+    hasLicenceNumber?: boolean;
+    testResult?: 'Pending' | 'Passed' | 'Failed' | 'Not Scheduled';
+  },
+): { allowed: boolean; reason?: string } {
+  if (current === next) {
+    return { allowed: false, reason: `Application is already in "${current}" status.` };
+  }
+  const allowedNext = VALID_LICENCE_TRANSITIONS[current] ?? [];
+  if (!allowedNext.includes(next)) {
+    return {
+      allowed: false,
+      reason: `Cannot move directly from "${current}" to "${next}". Follow the required workflow stages.`,
+    };
+  }
+  if (next === 'Approved' && options?.testResult === 'Failed') {
+    return {
+      allowed: false,
+      reason: 'Cannot approve an application after a failed RTO test. Schedule a retest first.',
+    };
+  }
+  if (next === 'Licence Issued') {
+    if (options?.testResult === 'Failed' || options?.hasPassedTest === false) {
+      return {
+        allowed: false,
+        reason: 'Cannot issue a licence without a passed RTO test result.',
+      };
+    }
+    if (options && options.hasLicenceNumber === false) {
+      return {
+        allowed: false,
+        reason: 'An official licence number is required before marking the licence as issued.',
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+export interface ConfigurableExpiryState {
+  status: 'Expired' | 'Expiring Soon' | 'Valid' | 'Renewal Pending';
+  severity: 'danger' | 'warning' | 'info' | 'success';
+  tier: 'expired' | 'critical' | 'second' | 'first' | 'valid' | 'renewal_pending';
+  daysRemaining: number;
+  label: string;
+}
+
+export function computeConfigurableExpiryState(
+  expiryDate: string | undefined,
+  thresholds: ExpiryAlertThresholds = DEFAULT_EXPIRY_THRESHOLDS,
+  referenceDateIso = '2026-12-25',
+  renewalStatus?: RenewalStatus,
+): ConfigurableExpiryState {
+  if (!expiryDate) {
+    return {
+      status: 'Valid',
+      severity: 'info',
+      tier: 'valid',
+      daysRemaining: 0,
+      label: 'No expiry date',
+    };
+  }
+  const refTs = new Date(`${referenceDateIso}T00:00:00Z`).getTime();
+  const expTs = new Date(`${expiryDate}T00:00:00Z`).getTime();
+  const daysRemaining = Math.round((expTs - refTs) / (1000 * 60 * 60 * 24));
+
+  if (renewalStatus === 'Renewal Pending' || renewalStatus === 'Submitted') {
+    return {
+      status: 'Renewal Pending',
+      severity: 'info',
+      tier: 'renewal_pending',
+      daysRemaining,
+      label:
+        daysRemaining < 0
+          ? `Renewal Pending (expired ${Math.abs(daysRemaining)}d ago)`
+          : `Renewal Pending (${daysRemaining}d left)`,
+    };
+  }
+
+  if (daysRemaining < 0) {
+    return {
+      status: 'Expired',
+      severity: 'danger',
+      tier: 'expired',
+      daysRemaining,
+      label: `Expired ${Math.abs(daysRemaining)}d ago`,
+    };
+  }
+  if (daysRemaining <= thresholds.criticalReminderDays) {
+    return {
+      status: 'Expiring Soon',
+      severity: 'danger',
+      tier: 'critical',
+      daysRemaining,
+      label: daysRemaining === 0 ? 'Expires today' : `Critical: ${daysRemaining}d left`,
+    };
+  }
+  if (daysRemaining <= thresholds.secondReminderDays) {
+    return {
+      status: 'Expiring Soon',
+      severity: 'warning',
+      tier: 'second',
+      daysRemaining,
+      label: `Expires in ${daysRemaining}d`,
+    };
+  }
+  if (daysRemaining <= thresholds.firstReminderDays) {
+    return {
+      status: 'Expiring Soon',
+      severity: 'info',
+      tier: 'first',
+      daysRemaining,
+      label: `Reminder: ${daysRemaining}d left`,
+    };
+  }
+  return {
+    status: 'Valid',
+    severity: 'success',
+    tier: 'valid',
+    daysRemaining,
+    label: `Valid (${daysRemaining}d left)`,
+  };
+}
+
+export interface LicenceDashboardMetrics {
+  totalLearnersWithLicences: number;
+  llApplications: number;
+  dlApplications: number;
+  pendingApplications: number;
+  upcomingRtoTests: number;
+  expiringSoon: number;
+  expiredLicences: number;
+  pendingDocVerifications: number;
+}
+
+export function computeLicenceDashboardMetrics(
+  learners: Learner[],
+  applications: LicenceApplication[],
+  appointments: RtoAppointment[],
+  thresholds: ExpiryAlertThresholds = DEFAULT_EXPIRY_THRESHOLDS,
+  referenceDateIso = '2026-12-25',
+): LicenceDashboardMetrics {
+  const learnersWithRecords = new Set<string>();
+  let expiringSoon = 0;
+  let expiredLicences = 0;
+  let pendingDocVerifications = 0;
+
+  for (const l of learners) {
+    if (l.licence?.licenceNumber || l.licence?.dlNumber || l.licence?.llApplicationNumber) {
+      learnersWithRecords.add(l.id);
+    }
+    if (l.licence?.expiryDate) {
+      const llState = computeConfigurableExpiryState(
+        l.licence.expiryDate,
+        thresholds,
+        referenceDateIso,
+        l.licence.dlNumber ? undefined : l.licence.renewalStatus,
+      );
+      if (llState.status === 'Expired') expiredLicences += 1;
+      else if (llState.status === 'Expiring Soon') expiringSoon += 1;
+    }
+    if (l.licence?.dlExpiryDate) {
+      const dlState = computeConfigurableExpiryState(
+        l.licence.dlExpiryDate,
+        thresholds,
+        referenceDateIso,
+        l.licence.renewalStatus,
+      );
+      if (dlState.status === 'Expired') expiredLicences += 1;
+      else if (dlState.status === 'Expiring Soon') expiringSoon += 1;
+    }
+    pendingDocVerifications += l.documents.filter((d) => d.status === 'Pending').length;
+  }
+
+  for (const a of applications) {
+    learnersWithRecords.add(a.learnerId);
+  }
+
+  const llApplications = applications.filter((a) => a.licenceType === 'LL').length;
+  const dlApplications = applications.filter((a) => a.licenceType === 'DL').length;
+  const pendingApplications = applications.filter(
+    (a) => a.status !== 'Licence Issued' && a.status !== 'Rejected',
+  ).length;
+  const upcomingRtoTests = appointments.filter(
+    (a) =>
+      (a.status === 'Scheduled' || a.status === 'Confirmed' || a.status === 'Rescheduled') &&
+      a.testDate >= referenceDateIso,
+  ).length;
+
+  return {
+    totalLearnersWithLicences: learnersWithRecords.size,
+    llApplications,
+    dlApplications,
+    pendingApplications,
+    upcomingRtoTests,
+    expiringSoon,
+    expiredLicences,
+    pendingDocVerifications,
+  };
+}
+
+/* ---------- Phase 10: Payment Management & Course Freeze System ---------- */
+
+export const PAYMENT_METHODS: PaymentMethod[] = [
+  'UPI',
+  'Card',
+  'Bank Transfer',
+  'Cash',
+  'Other',
+];
+
+export const FREEZE_REASON_CATEGORIES = [
+  'Medical',
+  'Personal',
+  'Travel',
+  'Emergency',
+  'Other',
+] as const;
+
+export const DEFAULT_FREEZE_POLICY: FreezePolicySettings = {
+  autoRefundOnFreeze: false,
+  waivePendingFeesOnFreeze: false,
+  autoExtendValidityOnFreeze: false,
+  maxFreezeDays: 60,
+  allowLearnerFreezeRequest: true,
+  allowLearnerResumeRequest: true,
+  requireSupportingDocumentForMedical: false,
+  policySummaryNote:
+    'Freezing pauses new lesson bookings while keeping completed lessons, agreed fee snapshots, and payment history unchanged. Refunds, fee waivers, or course validity extensions require separate owner approval.',
+};
+
+export const DEFAULT_INVOICE_TAX: InvoiceTaxSettings = {
+  taxEnabled: false,
+  taxLabel: 'GST',
+  taxRatePercent: 0,
+  schoolGstinOrRegNo: '',
+  invoiceFooterNote:
+    'Demo/school-recorded invoice for FirstGear Driving School. Verify against official accounting records before statutory filing.',
+};
+
+export function generateInvoiceNumber(existing: Payment[], year = '2026'): string {
+  const nums = existing
+    .map((p) => {
+      const m = p.invoiceNumber.match(/(\d+)$/);
+      return m ? Number(m[1]) : 0;
+    })
+    .filter((n) => Number.isFinite(n));
+  const next = nums.length ? Math.max(...nums) + 1 : 1001;
+  return `FG-${year}-${next}`;
+}
+
+export function generateReceiptNumber(existing: Payment[], year = '2026'): string {
+  const nums = existing
+    .map((p) => {
+      const m = p.receiptNumber?.match(/(\d+)$/);
+      return m ? Number(m[1]) : 0;
+    })
+    .filter((n) => Number.isFinite(n));
+  const next = nums.length ? Math.max(...nums) + 1 : 5001;
+  return `RCP-${year}-${next}`;
+}
+
+export interface PaymentDashboardMetrics {
+  totalRevenue: number;
+  totalCollected: number;
+  pendingPayments: number;
+  overduePayments: number;
+  partialPaymentsAmount: number;
+  partialPaymentsCount: number;
+  refundsTotal: number;
+  refundsCount: number;
+  invoiceCount: number;
+  paidCount: number;
+  pendingCount: number;
+  overdueCount: number;
+}
+
+export function computePaymentDashboardMetrics(
+  payments: Payment[],
+  learners: Learner[],
+  courses: Course[],
+  taxSettings: InvoiceTaxSettings = DEFAULT_INVOICE_TAX,
+  referenceDateIso = '2026-12-25',
+): PaymentDashboardMetrics {
+  // Total revenue derived from agreed enrollment snapshots minus discounts (+ optional tax)
+  const totalRevenue = roundMoney(
+    learners.reduce((sum, l) => {
+      const course = courses.find((c) => c.id === l.courseId);
+      const baseFee = l.agreedCourseFee ?? course?.fee ?? 0;
+      const discount = Math.min(baseFee, Math.max(0, l.courseDiscount ?? 0));
+      const taxable = Math.max(0, baseFee - discount);
+      const tax =
+        taxSettings.taxEnabled && taxSettings.taxRatePercent > 0
+          ? (taxable * taxSettings.taxRatePercent) / 100
+          : 0;
+      return sum + taxable + tax;
+    }, 0),
+  );
+
+  let totalCollected = 0;
+  let pendingPayments = 0;
+  let overduePayments = 0;
+  let partialPaymentsAmount = 0;
+  let partialPaymentsCount = 0;
+  let refundsTotal = 0;
+  let refundsCount = 0;
+  let paidCount = 0;
+  let pendingCount = 0;
+  let overdueCount = 0;
+
+  for (const p of payments) {
+    const eff = computeEffectivePaymentStatus(p, referenceDateIso);
+    if (eff === 'Paid') {
+      const net = Math.max(0, p.amount - (p.refundedAmount ?? 0));
+      totalCollected += net;
+      paidCount += 1;
+      if ((p.refundedAmount ?? 0) > 0) {
+        refundsTotal += p.refundedAmount ?? 0;
+        refundsCount += 1;
+      }
+    } else if (eff === 'Partially Paid') {
+      const net = Math.max(0, p.amount - (p.refundedAmount ?? 0));
+      totalCollected += net;
+      partialPaymentsAmount += net;
+      partialPaymentsCount += 1;
+      if ((p.refundedAmount ?? 0) > 0) {
+        refundsTotal += p.refundedAmount ?? 0;
+        refundsCount += 1;
+      }
+    } else if (eff === 'Overdue') {
+      overduePayments += p.amount;
+      overdueCount += 1;
+    } else if (eff === 'Pending') {
+      pendingPayments += p.amount;
+      pendingCount += 1;
+    } else if (eff === 'Refunded') {
+      refundsTotal += p.refundedAmount ?? p.amount;
+      refundsCount += 1;
+    }
+  }
+
+  return {
+    totalRevenue: roundMoney(totalRevenue),
+    totalCollected: roundMoney(totalCollected),
+    pendingPayments: roundMoney(pendingPayments),
+    overduePayments: roundMoney(overduePayments),
+    partialPaymentsAmount: roundMoney(partialPaymentsAmount),
+    partialPaymentsCount,
+    refundsTotal: roundMoney(refundsTotal),
+    refundsCount,
+    invoiceCount: payments.length,
+    paidCount,
+    pendingCount,
+    overdueCount,
+  };
+}
+
+export function computePaymentMethodBreakdown(
+  payments: Payment[],
+): { method: PaymentMethod; amount: number; count: number; percentage: number }[] {
+  const map = new Map<PaymentMethod, { amount: number; count: number }>();
+  for (const m of PAYMENT_METHODS) {
+    map.set(m, { amount: 0, count: 0 });
+  }
+  let total = 0;
+  for (const p of payments) {
+    if (p.status !== 'Paid' && p.status !== 'Partially Paid') continue;
+    const net = Math.max(0, p.amount - (p.refundedAmount ?? 0));
+    const entry = map.get(p.method) ?? { amount: 0, count: 0 };
+    entry.amount += net;
+    entry.count += 1;
+    map.set(p.method, entry);
+    total += net;
+  }
+  return PAYMENT_METHODS.map((method) => {
+    const entry = map.get(method) ?? { amount: 0, count: 0 };
+    return {
+      method,
+      amount: roundMoney(entry.amount),
+      count: entry.count,
+      percentage: total > 0 ? Math.round((entry.amount / total) * 100) : 0,
+    };
+  }).filter((row) => row.count > 0 || row.amount > 0);
+}
+
+export function computeCourseWiseRevenue(
+  payments: Payment[],
+  courses: Course[],
+  learners: Learner[],
+): { courseId: string; courseName: string; code: string; collected: number; pending: number; learners: number }[] {
+  return courses
+    .map((c) => {
+      const coursePayments = payments.filter((p) => p.courseId === c.id);
+      const collected = roundMoney(
+        coursePayments
+          .filter((p) => p.status === 'Paid' || p.status === 'Partially Paid')
+          .reduce((s, p) => s + Math.max(0, p.amount - (p.refundedAmount ?? 0)), 0),
+      );
+      const pending = roundMoney(
+        coursePayments
+          .filter((p) => p.status === 'Pending' || p.status === 'Overdue')
+          .reduce((s, p) => s + p.amount, 0),
+      );
+      return {
+        courseId: c.id,
+        courseName: c.name,
+        code: c.code,
+        collected,
+        pending,
+        learners: learners.filter((l) => l.courseId === c.id).length,
+      };
+    })
+    .sort((a, b) => b.collected - a.collected);
+}
+
+export function computeMonthlyRevenueFromPayments(
+  payments: Payment[],
+  expenses: Expense[],
+  baseSeries: { month: string; revenue: number; expenses: number }[],
+): { month: string; revenue: number; expenses: number }[] {
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const collectedByMonth = new Map<string, number>();
+  const expensesByMonth = new Map<string, number>();
+
+  for (const p of payments) {
+    if (p.status !== 'Paid' && p.status !== 'Partially Paid') continue;
+    const mIdx = Number(p.date.slice(5, 7)) - 1;
+    const label = monthNames[mIdx];
+    if (!label) continue;
+    collectedByMonth.set(
+      label,
+      (collectedByMonth.get(label) ?? 0) + Math.max(0, p.amount - (p.refundedAmount ?? 0)),
+    );
+  }
+  for (const e of expenses) {
+    const mIdx = Number(e.date.slice(5, 7)) - 1;
+    const label = monthNames[mIdx];
+    if (!label) continue;
+    expensesByMonth.set(label, (expensesByMonth.get(label) ?? 0) + e.amount);
+  }
+
+  return baseSeries.map((row) => ({
+    month: row.month,
+    revenue: roundMoney(collectedByMonth.get(row.month) ?? row.revenue),
+    expenses: roundMoney(expensesByMonth.get(row.month) ?? row.expenses),
+  }));
+}
+
+export function computeFreezeDurationDays(startDate: string, endDate: string): number {
+  const s = new Date(`${startDate}T00:00:00Z`).getTime();
+  const e = new Date(`${endDate}T00:00:00Z`).getTime();
+  if (Number.isNaN(s) || Number.isNaN(e) || e < s) return 0;
+  return Math.max(1, Math.round((e - s) / (1000 * 60 * 60 * 24)));
+}
+
+export function hasActiveFreezeRequest(learner: Learner): boolean {
+  return learner.freezeHistory.some(
+    (f) => f.status === 'Pending' || f.status === 'Approved' || f.status === 'Resume Requested',
+  );
+}
+
+export function canRequestCourseFreeze(
+  learner: Learner,
+  payload?: {
+    startDate?: string;
+    expectedResumeDate?: string;
+    reasonCategory?: string;
+    supportingDocumentName?: string;
+  },
+  policy: FreezePolicySettings = DEFAULT_FREEZE_POLICY,
+): { allowed: boolean; reason?: string } {
+  if (learner.courseStatus !== 'Active') {
+    return {
+      allowed: false,
+      reason: `Only Active enrollments can be frozen (current status: ${learner.courseStatus}).`,
+    };
+  }
+  if (hasActiveFreezeRequest(learner)) {
+    return {
+      allowed: false,
+      reason: 'An active freeze request or frozen period already exists for this enrollment.',
+    };
+  }
+  if (payload?.startDate && payload?.expectedResumeDate) {
+    if (payload.expectedResumeDate <= payload.startDate) {
+      return {
+        allowed: false,
+        reason: 'Expected resume date must be after the freeze start date.',
+      };
+    }
+    const days = computeFreezeDurationDays(payload.startDate, payload.expectedResumeDate);
+    if (policy.maxFreezeDays > 0 && days > policy.maxFreezeDays) {
+      return {
+        allowed: false,
+        reason: `Requested freeze duration (${days} days) exceeds the school limit of ${policy.maxFreezeDays} days.`,
+      };
+    }
+  }
+  if (
+    policy.requireSupportingDocumentForMedical &&
+    payload?.reasonCategory === 'Medical' &&
+    !payload?.supportingDocumentName?.trim()
+  ) {
+    return {
+      allowed: false,
+      reason: 'School policy requires a supporting document reference for Medical freeze requests.',
+    };
+  }
+  return { allowed: true };
+}
+
+export function canApproveOrRejectFreeze(
+  learner: Learner,
+  freezeId: string,
+): { allowed: boolean; reason?: string; entry?: FreezeHistoryEntry } {
+  const entry = learner.freezeHistory.find((f) => f.id === freezeId);
+  if (!entry) {
+    return { allowed: false, reason: 'Freeze request record not found.' };
+  }
+  if (entry.status !== 'Pending') {
+    return {
+      allowed: false,
+      reason: `Freeze request has already been processed (${entry.status}).`,
+    };
+  }
+  if (learner.courseStatus === 'Completed') {
+    return { allowed: false, reason: 'Cannot freeze a completed enrollment.' };
+  }
+  return { allowed: true, entry };
+}
+
+export function canRequestCourseResume(
+  learner: Learner,
+): { allowed: boolean; reason?: string; activeFreeze?: FreezeHistoryEntry } {
+  if (learner.courseStatus !== 'Frozen') {
+    return {
+      allowed: false,
+      reason: `Only Frozen enrollments can request resumption (current status: ${learner.courseStatus}).`,
+    };
+  }
+  const activeFreeze = learner.freezeHistory.find(
+    (f) => f.status === 'Approved' || f.status === 'Resume Requested',
+  );
+  if (!activeFreeze) {
+    return {
+      allowed: false,
+      reason: 'No active approved freeze record found for this enrollment.',
+    };
+  }
+  if (activeFreeze.status === 'Resume Requested') {
+    return {
+      allowed: false,
+      reason: 'A course resume request is already awaiting Owner/Admin approval.',
+    };
+  }
+  return { allowed: true, activeFreeze };
+}
+
+export function canApproveOrRejectResume(
+  learner: Learner,
+  freezeId: string,
+): { allowed: boolean; reason?: string; entry?: FreezeHistoryEntry } {
+  const entry = learner.freezeHistory.find((f) => f.id === freezeId);
+  if (!entry) return { allowed: false, reason: 'Freeze record not found.' };
+  if (learner.courseStatus !== 'Frozen') {
+    return { allowed: false, reason: 'Enrollment is not currently Frozen.' };
+  }
+  if (entry.status !== 'Approved' && entry.status !== 'Resume Requested') {
+    return { allowed: false, reason: `Cannot resume from freeze status "${entry.status}".` };
+  }
+  return { allowed: true, entry };
+}
+
+export function getUpcomingBookingsDuringFreeze(
+  learnerId: string,
+  bookings: Booking[],
+  startDate: string,
+  expectedResumeDate?: string,
+): Booking[] {
+  return bookings
+    .filter((b) => {
+      if (b.learnerId !== learnerId) return false;
+      if (b.status === 'Cancelled' || b.status === 'Completed' || b.status === 'No Show') return false;
+      if (b.date < startDate) return false;
+      if (expectedResumeDate && b.date > expectedResumeDate) return false;
+      return true;
+    })
+    .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`));
+}
+
+/* ---------- Phase 10 RBAC Helpers ---------- */
+
+export function canActorManagePayments(role: UserRole): boolean {
+  return role === 'owner' || role === 'staff';
+}
+
+export function canActorRecordPayment(role: UserRole): boolean {
+  return role === 'owner' || role === 'staff';
+}
+
+export function canActorRefundPayment(role: UserRole): boolean {
+  return role === 'owner';
+}
+
+export function canActorApproveFreeze(role: UserRole): boolean {
+  return role === 'owner';
+}
+
+export function canActorSubmitFreeze(
+  role: UserRole,
+  actorId: string,
+  targetLearnerId: string,
+  policy: FreezePolicySettings = DEFAULT_FREEZE_POLICY,
+): boolean {
+  if (role === 'owner' || role === 'staff') return true;
+  if (role === 'learner') return policy.allowLearnerFreezeRequest && actorId === targetLearnerId;
+  return false;
+}
+
+export function canActorRequestResume(
+  role: UserRole,
+  actorId: string,
+  targetLearnerId: string,
+  policy: FreezePolicySettings = DEFAULT_FREEZE_POLICY,
+): boolean {
+  if (role === 'owner' || role === 'staff') return true;
+  if (role === 'learner') return policy.allowLearnerResumeRequest && actorId === targetLearnerId;
+  return false;
+}
+
+export function getAccessiblePayments(
+  role: UserRole,
+  actorId: string,
+  payments: Payment[],
+): Payment[] {
+  if (role === 'owner' || role === 'staff') return payments;
+  if (role === 'learner') return payments.filter((p) => p.learnerId === actorId);
+  return [];
+}
+
+export function getAccessiblePaymentReminders(
+  role: UserRole,
+  actorId: string,
+  reminders: PaymentReminder[],
+): PaymentReminder[] {
+  if (role === 'owner' || role === 'staff') return reminders;
+  if (role === 'learner') return reminders.filter((r) => r.learnerId === actorId);
+  return [];
 }
 
 

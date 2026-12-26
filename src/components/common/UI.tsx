@@ -55,15 +55,18 @@ export const Button: React.FC<ButtonProps> = ({
 );
 
 /* ---------- Cards ---------- */
-export const Card: React.FC<{
-  children: React.ReactNode;
-  className?: string;
-  padding?: 'none' | 'sm' | 'md' | 'lg';
-}> = ({ children, className = '', padding = 'md' }) => {
+export const Card: React.FC<
+  React.HTMLAttributes<HTMLDivElement> & {
+    children: React.ReactNode;
+    className?: string;
+    padding?: 'none' | 'sm' | 'md' | 'lg';
+  }
+> = ({ children, className = '', padding = 'md', ...props }) => {
   const pad = { none: '', sm: 'p-4', md: 'p-5', lg: 'p-6' }[padding];
   return (
     <div
       className={`rounded-2xl bg-white border border-[#EAE5DC] shadow-[0_2px_10px_rgba(41,36,47,0.03)] ${pad} ${className}`}
+      {...props}
     >
       {children}
     </div>
@@ -159,18 +162,23 @@ export const ProgressRing: React.FC<{
   const circumference = 2 * Math.PI * radius;
   const targetOffset = circumference - (clamped / 100) * circumference;
   const circleRef = useRef<SVGCircleElement | null>(null);
+  const prevOffsetRef = useRef<number>(circumference);
 
   useEffect(() => {
     const node = circleRef.current;
     if (!node) return;
     if (prefersReducedMotion()) {
       node.style.strokeDashoffset = String(targetOffset);
+      prevOffsetRef.current = targetOffset;
       return;
     }
+    const startOffset = prevOffsetRef.current;
+    prevOffsetRef.current = targetOffset;
+    if (startOffset === targetOffset) return;
     const tween = gsap.fromTo(
       node,
-      { strokeDashoffset: circumference },
-      { strokeDashoffset: targetOffset, duration: 1.0, ease: 'power3.out' },
+      { strokeDashoffset: startOffset },
+      { strokeDashoffset: targetOffset, duration: 0.85, ease: 'power3.out' },
     );
     return () => {
       tween.kill();
@@ -229,12 +237,24 @@ export const StatCard: React.FC<{
   accentColor = 'text-[#49365F]',
 }) => {
   const numRef = useRef<HTMLDivElement | null>(null);
+  const formatRef = useRef(format);
+  formatRef.current = format;
+  const prevValueRef = useRef<number>(0);
+
   useEffect(() => {
-    const tw = animateCounter(numRef.current, value, format, FG_MOTION.counter.duration);
+    const fromVal = prevValueRef.current;
+    prevValueRef.current = value;
+    const tw = animateCounter(
+      numRef.current,
+      value,
+      (n) => formatRef.current(n),
+      FG_MOTION.counter.duration,
+      fromVal,
+    );
     return () => {
       tw?.kill();
     };
-  }, [value, format]);
+  }, [value]);
 
   const deltaColor = {
     success: 'text-[#22664E]',
@@ -370,11 +390,13 @@ export const Modal: React.FC<{
 }> = ({ open, onClose, title, subtitle, maxWidth = 'max-w-lg', children }) => {
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     const tl = animateModalEnter(backdropRef.current, panelRef.current);
@@ -382,7 +404,7 @@ export const Modal: React.FC<{
       window.removeEventListener('keydown', onKey);
       tl?.kill();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

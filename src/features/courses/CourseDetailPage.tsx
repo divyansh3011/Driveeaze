@@ -146,7 +146,17 @@ export const CourseDetailPage: React.FC = () => {
           return (
             <StatusLabel
               label={fin.status}
-              tone={fin.status === 'Paid' ? 'success' : fin.status === 'Partial' ? 'warning' : 'danger'}
+              tone={
+                fin.status === 'Paid'
+                  ? 'success'
+                  : fin.status === 'Partially Paid'
+                    ? 'warning'
+                    : fin.status === 'Refunded'
+                      ? 'purple'
+                      : fin.status === 'Pending'
+                        ? 'info'
+                        : 'danger'
+              }
             />
           );
         },

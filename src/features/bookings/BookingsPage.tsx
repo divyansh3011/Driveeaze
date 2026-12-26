@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
+  CalendarCheck2,
   CalendarDays,
   CalendarX2,
   Car,
@@ -10,6 +11,9 @@ import {
   ChevronRight,
   Clock,
   Filter,
+  History,
+  Hourglass,
+  Layers,
   List,
   Plus,
   RefreshCw,
@@ -25,7 +29,7 @@ import {
   getWeekDates,
   shiftIsoDate,
 } from '../../utils/domain';
-import { animateStaggerIn, animateViewSwap } from '../../utils/motion';
+import { animateScrollSections, animateStaggerIn, animateViewSwap } from '../../utils/motion';
 import type { Booking, BookingStatus } from '../../types';
 import {
   Button,
@@ -48,6 +52,7 @@ import {
 } from './bookingShared';
 import { BookingWizardModal } from './BookingWizardModal';
 import { BookingDetailModal } from './BookingDetailModal';
+import { VehicleReplacementModal } from '../vehicles/VehicleReplacementModal';
 
 type CalendarView = 'day' | 'week' | 'month' | 'agenda';
 
@@ -81,27 +86,36 @@ export const BookingsPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('all');
 
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardDefaults, setWizardDefaults] = useState<{ date?: string; startTime?: string }>({});
   const [editingBooking, setEditingBooking] = useState<Booking | null>(null);
   const [detailBooking, setDetailBooking] = useState<Booking | null>(null);
+  const [replacingBooking, setReplacingBooking] = useState<Booking | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const pageRef = useRef<HTMLDivElement | null>(null);
   const viewContainerRef = useRef<HTMLDivElement | null>(null);
+  const hasMountedViewRef = useRef(false);
 
   useEffect(() => {
-    const ctx = animateStaggerIn(pageRef.current, '[data-fg-reveal]', {
+    const ctx1 = animateStaggerIn(pageRef.current, '[data-fg-reveal]', {
       y: 12,
-      stagger: 0.055,
-      duration: 0.44,
+      stagger: 0.05,
+      duration: 0.42,
     });
+    const ctx2 = animateScrollSections(pageRef.current);
     return () => {
-      ctx?.revert();
+      ctx1?.revert();
+      ctx2?.revert();
     };
   }, []);
 
   useEffect(() => {
-    const tw = animateViewSwap(viewContainerRef.current, { y: 8, duration: 0.28 });
+    if (!hasMountedViewRef.current) {
+      hasMountedViewRef.current = true;
+      return;
+    }
+    const tw = animateViewSwap(viewContainerRef.current, { y: 8, duration: 0.26 });
     return () => {
       tw?.kill();
     };
@@ -131,17 +145,83 @@ export const BookingsPage: React.FC = () => {
     [bookings, instructorFilter, vehicleFilter, learnerFilter, statusFilter],
   );
 
-  // KPI metrics (reflect full bookings state)
+  // Full 6 KPI metrics from Phase 6 spec
   const kpis = useMemo(() => {
+    const totalCount = bookings.length;
     const todayCount = bookings.filter(
       (b) => b.date === TODAY_ISO && b.status !== 'Cancelled',
     ).length;
     const upcomingCount = bookings.filter(
-      (b) => b.status === 'Confirmed' || b.status === 'Scheduled' || b.status === 'In Progress',
+      (b) =>
+        b.date >= TODAY_ISO &&
+        b.status !== 'Cancelled' &&
+        b.status !== 'Completed' &&
+        b.status !== 'No Show',
     ).length;
-    const rescheduledCount = bookings.filter((b) => b.status === 'Rescheduled').length;
+    const completedCount = bookings.filter((b) => b.status === 'Completed').length;
     const cancelledCount = bookings.filter((b) => b.status === 'Cancelled').length;
-    return { todayCount, upcomingCount, rescheduledCount, cancelledCount };
+    const pendingCount = bookings.filter(
+      (b) => b.status === 'Pending' || b.status === 'Scheduled',
+    ).length;
+    return { totalCount, todayCount, upcomingCount, completedCount, cancelledCount, pendingCount };
+  }, [bookings]);
+
+  const todaySchedule = useMemo(
+    () =>
+      bookings
+        .filter((b) => b.date === TODAY_ISO)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime)),
+    [bookings],
+  );
+
+  const upcomingSchedule = useMemo(
+    () =>
+      bookings
+        .filter(
+          (b) =>
+            b.date > TODAY_ISO &&
+            b.status !== 'Cancelled' &&
+            b.status !== 'Completed' &&
+            b.status !== 'No Show',
+        )
+        .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`))
+        .slice(0, 6),
+    [bookings],
+  );
+
+  const recentBookingActivity = useMemo(() => {
+    const entries: {
+      id: string;
+      booking: Booking;
+      action: string;
+      timestamp: string;
+      actor: string;
+      summary: string;
+    }[] = [];
+    for (const b of bookings) {
+      if (b.history && b.history.length > 0) {
+        for (const h of b.history) {
+          entries.push({
+            id: `${b.id}-${h.id}`,
+            booking: b,
+            action: h.action,
+            timestamp: h.timestamp,
+            actor: h.actor,
+            summary: h.summary,
+          });
+        }
+      } else {
+        entries.push({
+          id: `${b.id}-seed`,
+          booking: b,
+          action: b.status,
+          timestamp: b.createdAt ?? b.date,
+          actor: 'FirstGear',
+          summary: `${b.lessonType} on ${formatShortDate(b.date)} (${formatTime12h(b.startTime)}).`,
+        });
+      }
+    }
+    return entries.sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 6);
   }, [bookings]);
 
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
@@ -217,16 +297,19 @@ export const BookingsPage: React.FC = () => {
     setLoading(true);
     window.setTimeout(() => {
       setLoading(false);
-    }, 320);
+    }, 280);
   };
 
-  const openNewWizard = () => {
+  const openNewWizard = (date?: string, startTime?: string) => {
     setEditingBooking(null);
+    const targetDate = date && date >= TODAY_ISO ? date : selectedDate >= TODAY_ISO ? selectedDate : TODAY_ISO;
+    setWizardDefaults({ date: targetDate, startTime: startTime ?? '10:00' });
     setWizardOpen(true);
   };
 
   const openEditWizard = (booking: Booking) => {
     setEditingBooking(booking);
+    setWizardDefaults({});
     setWizardOpen(true);
   };
 
@@ -241,7 +324,7 @@ export const BookingsPage: React.FC = () => {
       description={
         hasFilters
           ? 'Try clearing or adjusting your instructor, vehicle, learner, or status filters.'
-          : 'Create a new lesson booking using the guided 8-step scheduler.'
+          : 'Create a new lesson booking using the guided 6-step scheduler.'
       }
       action={
         <div className="flex flex-wrap items-center justify-center gap-2">
@@ -251,7 +334,7 @@ export const BookingsPage: React.FC = () => {
               Clear filters
             </Button>
           )}
-          <Button variant="primary" size="sm" onClick={openNewWizard}>
+          <Button variant="primary" size="sm" onClick={() => openNewWizard()}>
             <Plus className="h-3.5 w-3.5" />
             New Booking
           </Button>
@@ -264,59 +347,133 @@ export const BookingsPage: React.FC = () => {
     <div ref={pageRef} className="space-y-5">
       <PageHeader
         title="Bookings & Scheduling"
-        subtitle="Manage Day, Week, Month, and Agenda schedules with conflict-free instructor, vehicle, and learner validation."
+        subtitle="Manage Day, Week, Month, and Agenda schedules with live instructor, vehicle, and learner conflict checks."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" size="md" onClick={handleRefresh} aria-label="Refresh schedule">
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Refresh</span>
             </Button>
-            <Button variant="primary" size="md" onClick={openNewWizard}>
+            <Button variant="primary" size="md" onClick={() => openNewWizard()}>
               <Plus className="h-4 w-4" />
-              New Booking
+              Quick Booking
             </Button>
           </div>
         }
       />
 
-      {/* KPI Strip */}
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard
-          label="Today's Lessons"
-          value={kpis.todayCount}
-          delta={`Active on ${formatShortDate(TODAY_ISO)}`}
-          deltaTone="neutral"
-          icon={<CalendarDays className="h-4 w-4" />}
-          accentBg="bg-[#F2EEF7]"
-          accentColor="text-[#49365F]"
-        />
-        <StatCard
-          label="Scheduled & Confirmed"
-          value={kpis.upcomingCount}
-          delta="Active upcoming slots"
-          deltaTone="success"
-          icon={<CheckCircle2 className="h-4 w-4" />}
-          accentBg="bg-[#DFF2EB]"
-          accentColor="text-[#22664E]"
-        />
-        <StatCard
-          label="Rescheduled"
-          value={kpis.rescheduledCount}
-          delta="Full history preserved"
-          deltaTone="warning"
-          icon={<Clock className="h-4 w-4" />}
-          accentBg="bg-[#FCECD2]"
-          accentColor="text-[#8F5B0F]"
-        />
-        <StatCard
-          label="Cancelled"
-          value={kpis.cancelledCount}
-          delta="With logged reasons"
-          deltaTone="danger"
-          icon={<CalendarX2 className="h-4 w-4" />}
-          accentBg="bg-[#FAE2E0]"
-          accentColor="text-[#9C3B36]"
-        />
+      {/* 6 KPI Overview Strip */}
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6" aria-label="Booking statistics">
+        <button
+          type="button"
+          onClick={() => {
+            clearFilters();
+            setView('agenda');
+          }}
+          className="text-left focus:outline-none cursor-pointer"
+        >
+          <StatCard
+            label="Total Bookings"
+            value={kpis.totalCount}
+            delta="All recorded lessons"
+            deltaTone="neutral"
+            icon={<Layers className="h-4 w-4" />}
+            accentBg="bg-[#F2EEF7]"
+            accentColor="text-[#49365F]"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter('all');
+            setSelectedDate(TODAY_ISO);
+            setActiveMonth(TODAY_ISO.slice(0, 7));
+            setView('day');
+          }}
+          className="text-left focus:outline-none cursor-pointer"
+        >
+          <StatCard
+            label="Today's Lessons"
+            value={kpis.todayCount}
+            delta={formatShortDate(TODAY_ISO)}
+            deltaTone="neutral"
+            icon={<CalendarDays className="h-4 w-4" />}
+            accentBg="bg-[#F8EBC7]"
+            accentColor="text-[#8F5B0F]"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter('Confirmed');
+            setView('agenda');
+          }}
+          className="text-left focus:outline-none cursor-pointer"
+        >
+          <StatCard
+            label="Upcoming"
+            value={kpis.upcomingCount}
+            delta="Active scheduled slots"
+            deltaTone="success"
+            icon={<CalendarCheck2 className="h-4 w-4" />}
+            accentBg="bg-[#DFECF6]"
+            accentColor="text-[#2C5B7D]"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter('Completed');
+            setView('agenda');
+          }}
+          className="text-left focus:outline-none cursor-pointer"
+        >
+          <StatCard
+            label="Completed"
+            value={kpis.completedCount}
+            delta="Finished sessions"
+            deltaTone="success"
+            icon={<CheckCircle2 className="h-4 w-4" />}
+            accentBg="bg-[#DFF2EB]"
+            accentColor="text-[#22664E]"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter('Cancelled');
+            setView('agenda');
+          }}
+          className="text-left focus:outline-none cursor-pointer"
+        >
+          <StatCard
+            label="Cancelled"
+            value={kpis.cancelledCount}
+            delta="Reasons preserved"
+            deltaTone="danger"
+            icon={<CalendarX2 className="h-4 w-4" />}
+            accentBg="bg-[#FAE2E0]"
+            accentColor="text-[#9C3B36]"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter('Pending');
+            setView('agenda');
+          }}
+          className="text-left focus:outline-none cursor-pointer"
+        >
+          <StatCard
+            label="Pending Confirm."
+            value={kpis.pendingCount}
+            delta="Needs confirmation"
+            deltaTone="warning"
+            icon={<Hourglass className="h-4 w-4" />}
+            accentBg="bg-[#FCECD2]"
+            accentColor="text-[#8F5B0F]"
+          />
+        </button>
       </section>
 
       {loadError && (
@@ -334,8 +491,11 @@ export const BookingsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Calendar Controls & Filter Card */}
-      <div data-fg-reveal className="rounded-2xl border border-[#EAE5DC] bg-white shadow-[0_2px_10px_rgba(41,36,47,0.03)] overflow-hidden">
+      {/* Calendar Controls & Views Card */}
+      <div
+        data-fg-reveal
+        className="rounded-2xl border border-[#EAE5DC] bg-white shadow-[0_2px_10px_rgba(41,36,47,0.03)] overflow-hidden"
+      >
         {/* Top Toolbar */}
         <div className="flex flex-col gap-3 border-b border-[#F1ECE2] px-4 py-3.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
           <Tabs
@@ -383,7 +543,7 @@ export const BookingsPage: React.FC = () => {
                 setSelectedDate(e.target.value);
                 setActiveMonth(e.target.value.slice(0, 7));
               }}
-              className="h-8 rounded-full border border-[#EAE5DC] bg-white px-3 text-xs font-medium text-[#29242F] focus:border-[#49365F] focus:outline-none focus:ring-2 focus:ring-[#49365F]/15"
+              className="h-8 rounded-full border border-[#EAE5DC] bg-white px-3 text-xs font-medium tabular-nums text-[#29242F] focus:border-[#49365F] focus:outline-none focus:ring-2 focus:ring-[#49365F]/15"
             />
 
             <Button variant="soft" size="sm" onClick={jumpToToday} className="rounded-full px-3.5">
@@ -514,7 +674,13 @@ export const BookingsPage: React.FC = () => {
                     </div>
                     <div className="relative border-l border-[#EAE5DC]">
                       {DAY_HOURS.map((h) => (
-                        <div key={h} className="h-[68px] border-b border-[#F3EEE4]" />
+                        <button
+                          key={h}
+                          type="button"
+                          onClick={() => openNewWizard(selectedDate, h)}
+                          aria-label={`Schedule lesson on ${selectedDate} at ${formatTime12h(h)}`}
+                          className="block h-[68px] w-full border-b border-[#F3EEE4] text-left transition-colors hover:bg-[#FAF7ED]/65 cursor-pointer"
+                        />
                       ))}
                       {layoutDayBookings(dayBookings).map(({ booking, col, cols }) => {
                         const [sh, sm] = booking.startTime.split(':').map(Number);
@@ -606,13 +772,13 @@ export const BookingsPage: React.FC = () => {
                   })}
                 </div>
 
-                {/* Hourly Grid */}
+                {/* Full Hourly Grid (07:00 - 19:00) */}
                 <div className="grid" style={{ gridTemplateColumns: '74px repeat(7, minmax(0, 1fr))' }}>
                   <div>
-                    {DAY_HOURS.slice(1, 12).map((h) => (
+                    {DAY_HOURS.map((h) => (
                       <div
                         key={h}
-                        className="flex h-[64px] items-start justify-end border-b border-[#F3EEE4] pr-2.5 pt-1.5 text-[11px] font-medium tabular-nums text-[#77717B]"
+                        className="flex h-[60px] items-start justify-end border-b border-[#F3EEE4] pr-2.5 pt-1.5 text-[11px] font-medium tabular-nums text-[#77717B]"
                       >
                         {formatTime12h(h)}
                       </div>
@@ -627,16 +793,22 @@ export const BookingsPage: React.FC = () => {
                         key={d}
                         className={`relative border-l border-[#EAE5DC] ${isToday ? 'bg-[#F8EBC7]/15' : ''}`}
                       >
-                        {DAY_HOURS.slice(1, 12).map((h) => (
-                          <div key={h} className="h-[64px] border-b border-[#F3EEE4]" />
+                        {DAY_HOURS.map((h) => (
+                          <button
+                            key={h}
+                            type="button"
+                            onClick={() => openNewWizard(d, h)}
+                            aria-label={`Schedule lesson on ${d} at ${formatTime12h(h)}`}
+                            className="block h-[60px] w-full border-b border-[#F3EEE4] transition-colors hover:bg-[#F2EEF7]/45 cursor-pointer"
+                          />
                         ))}
                         {positioned.map(({ booking, col, cols }) => {
                           const [sh, sm] = booking.startTime.split(':').map(Number);
                           const [eh, em] = booking.endTime.split(':').map(Number);
-                          const offsetH = sh + sm / 60 - 8;
-                          if (offsetH < -0.5 || offsetH > 11) return null;
-                          const top = Math.max(3, offsetH * 64 + 2);
-                          const height = Math.max(58, (eh + em / 60 - (sh + sm / 60)) * 64 - 5);
+                          const offsetH = sh + sm / 60 - 7;
+                          if (offsetH < -0.5 || offsetH > 13) return null;
+                          const top = Math.max(3, offsetH * 60 + 2);
+                          const height = Math.max(54, (eh + em / 60 - (sh + sm / 60)) * 60 - 5);
                           const widthPct = 100 / cols;
                           const style = LESSON_STYLES[booking.lessonType];
                           const learner = getLearner(booking.learnerId);
@@ -659,8 +831,13 @@ export const BookingsPage: React.FC = () => {
                                   : `${style.bg} ${style.border} ${style.text}`
                               }`}
                             >
-                              <div className="text-[10px] font-bold tabular-nums truncate">
-                                {formatTime12h(booking.startTime)}
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] font-bold tabular-nums truncate">
+                                  {formatTime12h(booking.startTime)}
+                                </span>
+                                <span className="text-[9px] font-semibold opacity-80 truncate">
+                                  {booking.status}
+                                </span>
                               </div>
                               <div className="text-[11px] font-bold leading-tight truncate">
                                 {learner?.name ?? 'Learner'}
@@ -691,7 +868,7 @@ export const BookingsPage: React.FC = () => {
                   return (
                     <div
                       key={cell.iso}
-                      className={`flex min-h-[96px] flex-col rounded-xl border p-1.5 transition-colors sm:p-2 ${
+                      className={`group flex min-h-[96px] flex-col rounded-xl border p-1.5 transition-colors sm:p-2 ${
                         !cell.inCurrentMonth
                           ? 'border-[#F1ECE2] bg-[#FAF7ED]/40 opacity-55'
                           : isToday
@@ -715,11 +892,23 @@ export const BookingsPage: React.FC = () => {
                         >
                           {cell.day}
                         </button>
-                        {items.length > 0 && (
-                          <span className="hidden sm:inline text-[10px] font-semibold tabular-nums text-[#77717B]">
-                            {items.length}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1">
+                          {items.length > 0 && (
+                            <span className="hidden sm:inline text-[10px] font-semibold tabular-nums text-[#77717B]">
+                              {items.length}
+                            </span>
+                          )}
+                          {cell.iso >= TODAY_ISO && (
+                            <button
+                              type="button"
+                              onClick={() => openNewWizard(cell.iso)}
+                              aria-label={`Add booking on ${cell.iso}`}
+                              className="hidden h-5 w-5 items-center justify-center rounded-md text-[#705987] opacity-0 transition-opacity hover:bg-[#EDE6F5] group-hover:opacity-100 sm:flex cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="flex flex-1 flex-col gap-1 overflow-hidden">
                         {items.slice(0, 2).map((b) => {
@@ -760,8 +949,8 @@ export const BookingsPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            /* Agenda View (Responsive mobile-first list) */
-            <div className="divide-y divide-[#F1ECE2] p-4 sm:p-5">
+            /* Agenda / List View */
+            <div className="p-4 sm:p-5">
               {agendaGroups.length === 0 ? (
                 emptyState
               ) : (
@@ -827,6 +1016,9 @@ export const BookingsPage: React.FC = () => {
                                     <Car className="h-3 w-3 text-[#5D91B7]" />
                                     {vehicle?.name}
                                   </span>
+                                  {b.originalVehicleId && (
+                                    <span className="font-semibold text-[#8F5B0F]">· Vehicle Replaced</span>
+                                  )}
                                 </div>
                               </button>
                             </Card>
@@ -852,12 +1044,156 @@ export const BookingsPage: React.FC = () => {
             ))}
           </div>
           <span className="text-[10.5px] text-[#77717B]">
-            Click any lesson to inspect history, edit, reschedule, or cancel
+            Click any open slot to schedule, or select a lesson to manage history
           </span>
         </div>
       </div>
 
-      {/* Create / Edit Booking 8-Step Wizard */}
+      {/* Dashboard Operational Strip: Today's Schedule, Upcoming Bookings, Recent Activity */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-3" aria-label="Booking overview panels">
+        {/* Today's Schedule */}
+        <Card data-fg-scroll padding="md" className="flex flex-col">
+          <div className="mb-3 flex items-center justify-between border-b border-[#F1ECE2] pb-2.5">
+            <div className="flex items-center gap-2">
+              <CalendarDays className="h-4 w-4 text-[#49365F]" />
+              <h2 className="font-display text-sm font-bold text-[#29242F]">Today&apos;s Schedule</h2>
+            </div>
+            <span className="text-[11px] font-medium tabular-nums text-[#77717B]">
+              {todaySchedule.length} lessons
+            </span>
+          </div>
+          {todaySchedule.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[#77717B]">No lessons scheduled for today.</p>
+          ) : (
+            <ul className="divide-y divide-[#F1ECE2]">
+              {todaySchedule.map((b) => {
+                const learner = getLearner(b.learnerId);
+                const instructor = getInstructor(b.instructorId);
+                const vehicle = getVehicle(b.vehicleId);
+                const canReplace = b.status !== 'Completed' && b.status !== 'Cancelled';
+                return (
+                  <li key={b.id} className="py-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setDetailBooking(b)}
+                        className="min-w-0 flex-1 text-left transition-colors hover:bg-[#FAF7ED]/70 rounded-lg px-1.5 -mx-1.5 py-0.5 cursor-pointer"
+                      >
+                        <div className="text-[11px] font-bold tabular-nums text-[#49365F]">
+                          {formatTime12h(b.startTime)} – {formatTime12h(b.endTime)}
+                        </div>
+                        <div className="truncate text-xs font-semibold text-[#29242F]">
+                          {learner?.name ?? 'Learner'} · {b.lessonType}
+                        </div>
+                        <div className="truncate text-[11px] text-[#77717B]">
+                          {instructor?.name ?? 'Instructor'} · {vehicle?.name ?? 'Vehicle'}
+                        </div>
+                      </button>
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <StatusLabel label={b.status} tone={getBookingStatusTone(b.status)} />
+                        {canReplace && (
+                          <button
+                            type="button"
+                            onClick={() => setReplacingBooking(b)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#EAE5DC] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#49365F] hover:bg-[#EDE6F5] transition-colors cursor-pointer"
+                          >
+                            <RefreshCw className="h-2.5 w-2.5" />
+                            Replace
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+
+        {/* Upcoming Bookings */}
+        <Card data-fg-scroll padding="md" className="flex flex-col">
+          <div className="mb-3 flex items-center justify-between border-b border-[#F1ECE2] pb-2.5">
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 text-[#5D91B7]" />
+              <h2 className="font-display text-sm font-bold text-[#29242F]">Upcoming Bookings</h2>
+            </div>
+            <span className="text-[11px] font-medium tabular-nums text-[#77717B]">
+              Next {upcomingSchedule.length}
+            </span>
+          </div>
+          {upcomingSchedule.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[#77717B]">No upcoming lessons queued.</p>
+          ) : (
+            <ul className="divide-y divide-[#F1ECE2]">
+              {upcomingSchedule.map((b) => {
+                const learner = getLearner(b.learnerId);
+                const vehicle = getVehicle(b.vehicleId);
+                return (
+                  <li key={b.id}>
+                    <button
+                      type="button"
+                      onClick={() => setDetailBooking(b)}
+                      className="flex w-full items-center justify-between gap-2 py-2.5 text-left transition-colors hover:bg-[#FAF7ED]/70 rounded-lg px-1.5 -mx-1.5 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold tabular-nums text-[#2C5B7D]">
+                          {formatShortDate(b.date)} · {formatTime12h(b.startTime)}
+                        </div>
+                        <div className="truncate text-xs font-semibold text-[#29242F]">
+                          {learner?.name ?? 'Learner'} · {b.lessonType}
+                        </div>
+                        <div className="truncate text-[11px] text-[#77717B]">
+                          {vehicle?.name ?? 'Vehicle'}
+                        </div>
+                      </div>
+                      <StatusLabel label={b.status} tone={getBookingStatusTone(b.status)} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+
+        {/* Recent Booking Activity */}
+        <Card data-fg-scroll padding="md" className="flex flex-col">
+          <div className="mb-3 flex items-center justify-between border-b border-[#F1ECE2] pb-2.5">
+            <div className="flex items-center gap-2">
+              <History className="h-4 w-4 text-[#E7A943]" />
+              <h2 className="font-display text-sm font-bold text-[#29242F]">Recent Activity</h2>
+            </div>
+            <span className="text-[11px] font-medium text-[#77717B]">Audit log</span>
+          </div>
+          {recentBookingActivity.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[#77717B]">No recent booking activity.</p>
+          ) : (
+            <ul className="divide-y divide-[#F1ECE2]">
+              {recentBookingActivity.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => setDetailBooking(item.booking)}
+                    className="flex w-full flex-col gap-0.5 py-2.5 text-left transition-colors hover:bg-[#FAF7ED]/70 rounded-lg px-1.5 -mx-1.5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#29242F]">
+                        {item.action} · {item.booking.bookingCode ?? item.booking.id}
+                      </span>
+                      <span className="text-[10.5px] tabular-nums text-[#77717B] whitespace-nowrap">
+                        {item.timestamp}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-[#5B5560] line-clamp-2">{item.summary}</span>
+                    <span className="text-[10.5px] text-[#8D8593]">by {item.actor}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </section>
+
+      {/* Create / Edit Booking 6-Step Wizard */}
       <BookingWizardModal
         open={wizardOpen}
         onClose={() => {
@@ -865,7 +1201,8 @@ export const BookingsPage: React.FC = () => {
           setEditingBooking(null);
         }}
         editingBooking={editingBooking}
-        defaultDate={selectedDate}
+        defaultDate={wizardDefaults.date ?? selectedDate}
+        defaultStartTime={wizardDefaults.startTime ?? '10:00'}
       />
 
       {/* Booking Details, Reschedule, Cancel & History */}
@@ -873,6 +1210,17 @@ export const BookingsPage: React.FC = () => {
         booking={liveDetailBooking}
         onClose={() => setDetailBooking(null)}
         onEdit={(b) => openEditWizard(b)}
+      />
+
+      {/* Quick Vehicle Replacement from Today's Schedule */}
+      <VehicleReplacementModal
+        open={Boolean(replacingBooking)}
+        booking={replacingBooking}
+        onClose={() => setReplacingBooking(null)}
+        onRescheduleRequest={(b) => {
+          setReplacingBooking(null);
+          setDetailBooking(b);
+        }}
       />
     </div>
   );

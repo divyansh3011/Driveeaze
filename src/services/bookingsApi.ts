@@ -1,5 +1,14 @@
 import { apiClient, apiEndpoints } from './api';
-import type { Booking, BookingHistoryEntry, BookingStatus, LessonType, SkillName } from '../types';
+import type {
+  Booking,
+  BookingHistoryEntry,
+  BookingStatus,
+  LessonAttendance,
+  LessonType,
+  ReplacementReason,
+  SkillName,
+  VehicleReplacementRecord,
+} from '../types';
 
 export interface CreateBookingPayload {
   learnerId: string;
@@ -37,7 +46,16 @@ export interface CompleteLessonPayload {
   feedback: string;
   rating: number;
   skillsPracticed: SkillName[];
-  attendance: 'Present' | 'Absent';
+  attendance: Exclude<LessonAttendance, 'Pending'>;
+  attendanceNote?: string;
+}
+
+export interface ReplaceVehiclePayload {
+  replacementVehicleId: string;
+  reason: ReplacementReason;
+  description?: string;
+  location?: string;
+  markOriginalAs?: 'Breakdown' | 'Maintenance' | 'keep';
 }
 
 export interface BookingConflictValidationResponse {
@@ -97,6 +115,11 @@ export const bookingsApi = {
     return data;
   },
 
+  async confirmBooking(id: string): Promise<Booking> {
+    const { data } = await apiClient.patch<Booking>(`${apiEndpoints.bookings}/${id}/confirm`);
+    return data;
+  },
+
   async cancelBooking(id: string, payload: CancelBookingPayload): Promise<Booking> {
     const { data } = await apiClient.patch<Booking>(
       `${apiEndpoints.bookings}/${id}/cancel`,
@@ -116,6 +139,24 @@ export const bookingsApi = {
   async getBookingHistory(id: string): Promise<BookingHistoryEntry[]> {
     const { data } = await apiClient.get<BookingHistoryEntry[]>(
       `${apiEndpoints.bookings}/${id}/history`,
+    );
+    return data;
+  },
+
+  async replaceBookingVehicle(
+    id: string,
+    payload: ReplaceVehiclePayload,
+  ): Promise<Booking> {
+    const { data } = await apiClient.patch<Booking>(
+      `${apiEndpoints.bookings}/${id}/replace-vehicle`,
+      payload,
+    );
+    return data;
+  },
+
+  async getReplacementHistory(id: string): Promise<VehicleReplacementRecord[]> {
+    const { data } = await apiClient.get<VehicleReplacementRecord[]>(
+      `${apiEndpoints.bookings}/${id}/replacements`,
     );
     return data;
   },

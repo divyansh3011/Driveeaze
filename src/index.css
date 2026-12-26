@@ -93,3 +93,30 @@
     scroll-behavior: auto;
   }
 }
+
+/* Phase 10: Clean print-to-PDF output for Invoices & Receipts */
+@media print {
+  html, body {
+    background: #FFFFFF !important;
+  }
+  body * {
+    visibility: hidden;
+  }
+  .fg-print-sheet,
+  .fg-print-sheet * {
+    visibility: visible;
+  }
+  .fg-print-sheet {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 24px !important;
+    background: #FFFFFF !important;
+  }
+  .fg-no-print {
+    display: none !important;
+  }
+}

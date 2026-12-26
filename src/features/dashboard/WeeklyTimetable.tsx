@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Calendar,
   CalendarX2,
@@ -6,16 +7,19 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
   Filter,
   List,
   MapPin,
   Plus,
+  RefreshCw,
   RotateCcw,
   User,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { TODAY_ISO } from '../../services/mockData';
 import {
+  canActorModifyLesson,
   formatShortDate,
   formatTime12h,
   getBookingStatusTone,
@@ -27,6 +31,8 @@ import {
 import { animateViewSwap } from '../../utils/motion';
 import type { Booking, BookingStatus, LessonType } from '../../types';
 import { Button, EmptyState, Modal, StatusLabel } from '../../components/common/UI';
+import { VehicleReplacementModal } from '../vehicles/VehicleReplacementModal';
+import { CompleteLessonModal } from '../lessons/CompleteLessonModal';
 
 const LESSON_STYLES: Record<LessonType, { bg: string; border: string; text: string; dot: string }> = {
   'Driving Lesson': {
@@ -69,7 +75,7 @@ const LESSON_TYPES: LessonType[] = [
   'Theory Class',
   'Mock Test',
 ];
-const STATUS_FILTERS: BookingStatus[] = ['Confirmed', 'Scheduled', 'Rescheduled', 'In Progress', 'Completed'];
+const STATUS_FILTERS: BookingStatus[] = ['Pending', 'Confirmed', 'Scheduled', 'Rescheduled', 'In Progress', 'Completed'];
 
 interface PositionedBooking {
   booking: Booking;
@@ -106,13 +112,15 @@ export const WeeklyTimetable: React.FC<{
   filterInstructorId?: string;
   compact?: boolean;
 }> = ({ showFullWeek = false, filterInstructorId, compact = false }) => {
+  const navigate = useNavigate();
   const {
+    role,
+    currentUser,
     bookings,
     learners,
     instructors,
     vehicles,
     cancelBooking,
-    completeLesson,
     rescheduleBooking,
     setQuickBookingOpen,
   } = useApp();
@@ -120,6 +128,8 @@ export const WeeklyTimetable: React.FC<{
   const [anchorDate, setAnchorDate] = useState(TODAY_ISO);
   const [viewMode, setViewMode] = useState<'calendar' | 'list'>('calendar');
   const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
+  const [replacingBooking, setReplacingBooking] = useState<Booking | null>(null);
+  const [completingBooking, setCompletingBooking] = useState<Booking | null>(null);
   const [instructorFilter, setInstructorFilter] = useState<string>(filterInstructorId ?? 'all');
   const [lessonTypeFilter, setLessonTypeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -729,30 +739,53 @@ export const WeeklyTimetable: React.FC<{
             )}
 
             <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const id = selectedBooking.id;
+                  setSelectedBooking(null);
+                  navigate(`/lessons/${id}`);
+                }}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                {selectedBooking.lessonReport ? 'View Report' : 'View Lesson'}
+              </Button>
               {selectedBooking.status !== 'Completed' && selectedBooking.status !== 'Cancelled' && (
                 <>
                   {!rescheduling && (
-                    <Button variant="secondary" size="sm" onClick={() => setRescheduling(true)}>
-                      <Clock className="h-3.5 w-3.5" />
-                      Reschedule
-                    </Button>
+                    <>
+                      <Button variant="secondary" size="sm" onClick={() => setRescheduling(true)}>
+                        <Clock className="h-3.5 w-3.5" />
+                        Reschedule
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setReplacingBooking(selectedBooking);
+                          setSelectedBooking(null);
+                        }}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Replace Vehicle
+                      </Button>
+                    </>
                   )}
-                  <Button
-                    variant="soft"
-                    size="sm"
-                    onClick={() => {
-                      completeLesson(selectedBooking.id, {
-                        feedback: 'Marked completed from weekly timetable.',
-                        rating: 5,
-                        skillsPracticed: [],
-                        attendance: 'Present',
-                      });
-                      setSelectedBooking(null);
-                    }}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5 text-[#22664E]" />
-                    Mark Complete
-                  </Button>
+                  {canActorModifyLesson(role, currentUser.id, selectedBooking).allowed &&
+                    selectedBooking.attendance !== 'Absent' && (
+                      <Button
+                        variant="soft"
+                        size="sm"
+                        onClick={() => {
+                          setCompletingBooking(selectedBooking);
+                          setSelectedBooking(null);
+                        }}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[#22664E]" />
+                        Complete Lesson
+                      </Button>
+                    )}
                   <Button
                     variant="danger"
                     size="sm"
@@ -772,6 +805,17 @@ export const WeeklyTimetable: React.FC<{
           </div>
         )}
       </Modal>
+
+      <VehicleReplacementModal
+        open={Boolean(replacingBooking)}
+        booking={replacingBooking}
+        onClose={() => setReplacingBooking(null)}
+      />
+      <CompleteLessonModal
+        open={Boolean(completingBooking)}
+        booking={completingBooking}
+        onClose={() => setCompletingBooking(null)}
+      />
     </div>
   );
 };

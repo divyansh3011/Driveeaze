@@ -87,7 +87,6 @@ export const OwnerDashboard: React.FC = () => {
     vehicles,
     activities,
     markPaymentPaid,
-    completeLesson,
     setQuickBookingOpen,
     pushToast,
   } = useApp();
@@ -200,8 +199,37 @@ export const OwnerDashboard: React.FC = () => {
   }, [activeInstructors]);
 
   const allPendingPayments = useMemo(
-    () => payments.filter((p) => p.status === 'Pending'),
+    () => payments.filter((p) => p.status === 'Pending' || p.status === 'Overdue'),
     [payments],
+  );
+
+  const pendingFreezeRequests = useMemo(
+    () =>
+      learners.flatMap((l) =>
+        l.freezeHistory
+          .filter((f) => f.status === 'Pending' || f.status === 'Resume Requested')
+          .map((f) => ({ learner: l, entry: f })),
+      ),
+    [learners],
+  );
+
+  const frozenEnrollments = useMemo(
+    () => learners.filter((l) => l.courseStatus === 'Frozen'),
+    [learners],
+  );
+
+  const recentCollections = useMemo(
+    () =>
+      payments
+        .filter((p) => p.status === 'Paid' || p.status === 'Partially Paid')
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 3),
+    [payments],
+  );
+
+  const peakWeeklyBar = useMemo(
+    () => WEEKLY_REVENUE_BARS.reduce((best, row) => (row.amount > best.amount ? row : best), WEEKLY_REVENUE_BARS[0]),
+    [],
   );
 
   const filteredPendingPayments = useMemo(
@@ -578,9 +606,9 @@ export const OwnerDashboard: React.FC = () => {
                         <YAxis
                           axisLine={false}
                           tickLine={false}
-                          ticks={[0, 400, 800, 1200, 1600]}
+                          ticks={[0, 5000, 10000, 15000]}
                           tick={{ fontSize: 10.5, fill: '#8E8694' }}
-                          tickFormatter={(v) => `$${v}`}
+                          tickFormatter={(v) => (Number(v) === 0 ? '₹0' : `₹${Number(v) / 1000}k`)}
                         />
                         <Tooltip
                           formatter={(val: unknown) => [formatCurrency(Number(val)), 'Revenue']}
@@ -612,9 +640,9 @@ export const OwnerDashboard: React.FC = () => {
                         <YAxis
                           axisLine={false}
                           tickLine={false}
-                          ticks={[0, 3000, 6000, 9000]}
+                          ticks={[0, 20000, 40000, 60000]}
                           tick={{ fontSize: 10.5, fill: '#8E8694' }}
-                          tickFormatter={(v) => (Number(v) === 0 ? '$0' : `$${Number(v) / 1000}k`)}
+                          tickFormatter={(v) => (Number(v) === 0 ? '₹0' : `₹${Number(v) / 1000}k`)}
                         />
                         <Tooltip
                           formatter={(val: unknown, name: unknown) => [
@@ -654,7 +682,10 @@ export const OwnerDashboard: React.FC = () => {
                   ) : (
                     <>
                       <span className="tabular-nums">
-                        Peak day: <strong className="font-semibold text-[#29242F]">Sat ($1,580)</strong>
+                        Peak day:{' '}
+                        <strong className="font-semibold text-[#29242F]">
+                          {peakWeeklyBar.day} ({formatCurrency(peakWeeklyBar.amount)})
+                        </strong>
                       </span>
                       <span className="tabular-nums font-medium text-[#29242F]">
                         Collected {collectionRate}%
@@ -933,16 +964,9 @@ export const OwnerDashboard: React.FC = () => {
                           />
                           <button
                             type="button"
-                            title="Mark completed"
-                            aria-label={`Mark ${learner?.name ?? 'lesson'} completed`}
-                            onClick={() =>
-                              completeLesson(lesson.id, {
-                                feedback: 'Marked completed from Owner Dashboard.',
-                                rating: 5,
-                                skillsPracticed: [],
-                                attendance: 'Present',
-                              })
-                            }
+                            title="View lesson & complete report"
+                            aria-label={`View lesson details for ${learner?.name ?? 'learner'}`}
+                            onClick={() => navigate(`/lessons/${lesson.id}`)}
                             className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#EAE5DC] bg-white text-[#22664E] hover:bg-[#DFF2EB] transition-colors cursor-pointer"
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1035,9 +1059,11 @@ export const OwnerDashboard: React.FC = () => {
                     className="h-8 rounded-lg border border-[#EAE5DC] bg-white px-2.5 text-xs font-medium text-[#29242F] focus:border-[#49365F] focus:outline-none cursor-pointer"
                   >
                     <option value="all">All methods</option>
-                    <option value="Card">Card</option>
                     <option value="UPI">UPI</option>
+                    <option value="Card">Card</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
                     <option value="Cash">Cash</option>
+                    <option value="Other">Other</option>
                   </select>
                   <button
                     type="button"
@@ -1179,6 +1205,109 @@ export const OwnerDashboard: React.FC = () => {
                       />
                     </button>
                   ))}
+                </div>
+              )}
+            </Card>
+          </section>
+
+          {/* Phase 10: Course Freeze & Recent Collections Snapshot */}
+          <section className="grid grid-cols-1 gap-4 lg:grid-cols-2" data-fg-reveal>
+            <Card className="flex flex-col">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-bold text-[#29242F]">Course Freeze Snapshot</h2>
+                  <p className="text-xs text-[#77717B] tabular-nums">
+                    {pendingFreezeRequests.length} pending request{pendingFreezeRequests.length === 1 ? '' : 's'} · {frozenEnrollments.length} currently frozen
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/course-freezes')}
+                  className="text-xs font-semibold text-[#49365F] hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  Manage Freezes
+                </button>
+              </div>
+              {pendingFreezeRequests.length === 0 && frozenEnrollments.length === 0 ? (
+                <p className="py-4 text-xs text-[#77717B]">No pending freeze requests or paused enrollments.</p>
+              ) : (
+                <div className="space-y-2">
+                  {pendingFreezeRequests.slice(0, 3).map(({ learner, entry }) => (
+                    <button
+                      key={`${learner.id}-${entry.id}`}
+                      type="button"
+                      onClick={() => navigate('/course-freezes')}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#F1ECE2] bg-[#FAF7ED] px-3.5 py-2.5 text-left hover:border-[#D7CFC1] cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#29242F] truncate">{learner.name}</div>
+                        <div className="text-[11px] text-[#77717B] truncate">{entry.reason}</div>
+                      </div>
+                      <StatusLabel
+                        label={entry.status}
+                        tone={entry.status === 'Resume Requested' ? 'purple' : 'warning'}
+                      />
+                    </button>
+                  ))}
+                  {frozenEnrollments.slice(0, 2).map((learner) => (
+                    <button
+                      key={learner.id}
+                      type="button"
+                      onClick={() => navigate(`/learners/${learner.id}`)}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#F1ECE2] bg-white px-3.5 py-2.5 text-left hover:border-[#D7CFC1] cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#29242F] truncate">{learner.name}</div>
+                        <div className="text-[11px] text-[#77717B] truncate">
+                          {learner.enrolledCourseName ?? 'Course'} · {learner.completedLessons}/{learner.totalLessons} lessons preserved
+                        </div>
+                      </div>
+                      <StatusLabel label="Frozen" tone="info" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Card>
+
+            <Card className="flex flex-col">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-bold text-[#29242F]">Recent Collections (INR)</h2>
+                  <p className="text-xs text-[#77717B]">Latest recorded payments (demo/mock ledger)</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/payments')}
+                  className="text-xs font-semibold text-[#49365F] hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  Open Payments
+                </button>
+              </div>
+              {recentCollections.length === 0 ? (
+                <p className="py-4 text-xs text-[#77717B]">No recorded payments yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {recentCollections.map((p) => {
+                    const lrn = learners.find((l) => l.id === p.learnerId);
+                    return (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-[#F1ECE2] bg-[#FAF7ED] px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#29242F] truncate">
+                            {lrn?.name ?? 'Learner'} · {p.invoiceNumber}
+                          </div>
+                          <div className="text-[11px] text-[#77717B] tabular-nums">
+                            {formatShortDate(p.date)} · {p.method}
+                          </div>
+                        </div>
+                        <span className="font-display text-sm font-bold tabular-nums text-[#22664E]">
+                          {formatCurrency(p.amount)}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </Card>

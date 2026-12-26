@@ -288,13 +288,14 @@ export function animateCounter(
   target: number,
   format: (n: number) => string,
   duration = FG_MOTION.counter.duration,
+  fromValue = 0,
 ): gsap.core.Tween | null {
   if (!el) return null;
   if (prefersReducedMotion()) {
     el.textContent = format(target);
     return null;
   }
-  const obj = { value: 0 };
+  const obj = { value: fromValue };
   return gsap.to(obj, {
     value: target,
     duration,

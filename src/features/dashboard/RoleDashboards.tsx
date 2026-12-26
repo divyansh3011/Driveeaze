@@ -6,10 +6,13 @@ import {
   Calendar,
   Car,
   CheckCircle2,
+  ClipboardCheck,
   CreditCard,
+  ExternalLink,
   FileBadge2,
   Phone,
   Plus,
+  RefreshCw,
   Share2,
   Snowflake,
   UserPlus,
@@ -18,22 +21,29 @@ import { useApp } from '../../context/AppContext';
 import { TODAY_ISO } from '../../services/mockData';
 import {
   computeLearnerFinance,
+  computeLearnerLogbookStats,
   computeLicenceExpiryState,
-  computeOverallSkillProgress,
+  computeSkillProficiencySummary,
   formatCurrency,
+  formatShortDate,
   formatTime12h,
+  getAttendanceTone,
+  isPendingLessonReport,
 } from '../../utils/domain';
-import { Avatar, Button, Card, Modal, ProgressRing, StatCard, StatusLabel, TextareaField } from '../../components/common/UI';
-import type { SkillName } from '../../types';
+import { Avatar, Button, Card, ProgressRing, StatCard, StatusLabel } from '../../components/common/UI';
+import { VehicleReplacementModal } from '../vehicles/VehicleReplacementModal';
+import { CompleteLessonModal } from '../lessons/CompleteLessonModal';
+import type { Booking } from '../../types';
 
 /* ---------- Staff Dashboard ---------- */
 export const StaffDashboard: React.FC = () => {
   const { enquiries, learners, bookings, payments, setQuickBookingOpen } = useApp();
   const navigate = useNavigate();
+  const [replacingBooking, setReplacingBooking] = useState<Booking | null>(null);
 
   const openEnquiries = enquiries.filter((e) => e.status === 'New' || e.status === 'Contacted' || e.status === 'Trial Scheduled');
   const todayLessons = bookings.filter((b) => b.date === TODAY_ISO && b.status !== 'Cancelled');
-  const pendingInvoices = payments.filter((p) => p.status === 'Pending');
+  const pendingInvoices = payments.filter((p) => p.status === 'Pending' || p.status === 'Overdue');
 
   return (
     <div className="space-y-5">
@@ -86,33 +96,49 @@ export const StaffDashboard: React.FC = () => {
           <div className="space-y-2.5">
             {todayLessons.map((b) => {
               const l = learners.find((x) => x.id === b.learnerId);
+              const canReplace = b.status !== 'Completed' && b.status !== 'Cancelled';
               return (
                 <div key={b.id} className="flex items-center justify-between gap-3 rounded-xl bg-[#FAF7ED] p-3">
-                  <div>
-                    <div className="text-sm font-semibold text-[#29242F]">{l?.name} — {b.lessonType}</div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#29242F] truncate">{l?.name} — {b.lessonType}</div>
                     <div className="text-xs text-[#77717B] tabular-nums">
                       {formatTime12h(b.startTime)}–{formatTime12h(b.endTime)} · {b.pickupLocation}
                     </div>
                   </div>
-                  <StatusLabel label={b.status} tone="info" />
+                  <div className="flex items-center gap-2 shrink-0">
+                    {canReplace && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setReplacingBooking(b)}
+                      >
+                        <RefreshCw className="h-3 w-3" /> Replace
+                      </Button>
+                    )}
+                    <StatusLabel label={b.status} tone="info" />
+                  </div>
                 </div>
               );
             })}
           </div>
         </Card>
       </div>
+
+      <VehicleReplacementModal
+        open={Boolean(replacingBooking)}
+        booking={replacingBooking}
+        onClose={() => setReplacingBooking(null)}
+      />
     </div>
   );
 };
 
 /* ---------- Instructor Dashboard (Mobile-first quick actions) ---------- */
 export const InstructorDashboard: React.FC = () => {
-  const { currentUser, bookings, learners, vehicles, completeLesson } = useApp();
+  const { currentUser, bookings, learners, vehicles } = useApp();
   const navigate = useNavigate();
-  const [completingId, setCompletingId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState('');
-  const [rating, setRating] = useState(5);
-  const [selectedSkills, setSelectedSkills] = useState<SkillName[]>(['Steering', 'Traffic awareness']);
+  const [completingBooking, setCompletingBooking] = useState<Booking | null>(null);
+  const [replacingBooking, setReplacingBooking] = useState<Booking | null>(null);
 
   const myLessons = useMemo(
     () =>
@@ -123,159 +149,151 @@ export const InstructorDashboard: React.FC = () => {
   );
 
   const todayLessons = myLessons.filter((b) => b.date === TODAY_ISO);
-  const upcoming = myLessons.filter((b) => b.date > TODAY_ISO);
+  const upcoming = myLessons.filter((b) => b.date > TODAY_ISO && b.status !== 'Completed');
+  const pendingReports = myLessons.filter((b) => isPendingLessonReport(b, TODAY_ISO));
   const activeVehicle = vehicles.find((v) => v.id === 'v-corolla');
 
   return (
     <div className="space-y-5 max-w-4xl">
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
         <StatCard label="Today's Sessions" value={todayLessons.length} icon={<Calendar className="h-4 w-4" />} accentBg="bg-[#DFECF6]" accentColor="text-[#2C5B7D]" />
         <StatCard label="Upcoming Lessons" value={upcoming.length} icon={<CheckCircle2 className="h-4 w-4" />} accentBg="bg-[#DFF2EB]" accentColor="text-[#22664E]" />
+        <StatCard
+          label="Pending Reports"
+          value={pendingReports.length}
+          icon={<ClipboardCheck className="h-4 w-4" />}
+          accentBg="bg-[#FCECD2]"
+          accentColor="text-[#8F5B0F]"
+          delta={pendingReports.length > 0 ? 'Needs review' : 'All caught up'}
+          deltaTone={pendingReports.length > 0 ? 'warning' : 'success'}
+        />
         <StatCard label="Assigned Vehicle" value={1} format={() => activeVehicle?.name ?? 'Corolla'} icon={<Car className="h-4 w-4" />} delta={activeVehicle?.registrationNumber} deltaTone="neutral" />
       </div>
 
       <Card>
-        <div className="flex items-center justify-between gap-2 mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h2 className="font-display text-lg font-bold text-[#29242F]">Today&apos;s Dispatch</h2>
-          <Button variant="danger" size="sm" onClick={() => navigate('/vehicles/replace')}>
-            <AlertTriangle className="h-3.5 w-3.5" /> Report Breakdown
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => navigate('/lessons')}>
+              <Calendar className="h-3.5 w-3.5" /> View Full Schedule
+            </Button>
+            <Button variant="danger" size="sm" onClick={() => navigate('/vehicles/replace')}>
+              <AlertTriangle className="h-3.5 w-3.5" /> Report Breakdown
+            </Button>
+          </div>
         </div>
         <div className="space-y-3">
-          {todayLessons.map((b) => {
-            const learner = learners.find((l) => l.id === b.learnerId);
-            const vehicle = vehicles.find((v) => v.id === b.vehicleId);
-            return (
-              <div key={b.id} className="rounded-2xl border border-[#EAE5DC] bg-[#FAF7ED] p-4 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <Avatar src={learner?.avatarUrl} name={learner?.name ?? 'Learner'} size="md" />
-                    <div>
-                      <div className="text-sm font-bold text-[#29242F]">{learner?.name}</div>
-                      <div className="text-xs text-[#77717B] tabular-nums">
-                        {formatTime12h(b.startTime)}–{formatTime12h(b.endTime)} · {b.lessonType}
+          {todayLessons.length === 0 ? (
+            <p className="text-xs text-[#77717B]">No lessons scheduled for today.</p>
+          ) : (
+            todayLessons.map((b) => {
+              const learner = learners.find((l) => l.id === b.learnerId);
+              const vehicle = vehicles.find((v) => v.id === b.vehicleId);
+              const canComplete = b.status !== 'Completed' && b.attendance !== 'Absent';
+              return (
+                <div key={b.id} className="rounded-2xl border border-[#EAE5DC] bg-[#FAF7ED] p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <Avatar src={learner?.avatarUrl} name={learner?.name ?? 'Learner'} size="md" />
+                      <div>
+                        <div className="text-sm font-bold text-[#29242F]">{learner?.name}</div>
+                        <div className="text-xs text-[#77717B] tabular-nums">
+                          {formatTime12h(b.startTime)}–{formatTime12h(b.endTime)} · {b.lessonType}
+                        </div>
                       </div>
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {b.attendance && b.attendance !== 'Pending' && (
+                        <StatusLabel label={b.attendance} tone={getAttendanceTone(b.attendance)} />
+                      )}
+                      <StatusLabel label={b.status} tone={b.status === 'Completed' ? 'success' : 'info'} />
+                    </div>
                   </div>
-                  <StatusLabel label={b.status} tone={b.status === 'Completed' ? 'success' : 'info'} />
-                </div>
-                <div className="flex flex-wrap gap-3 text-xs text-[#5B5560]">
-                  <span>Pickup: {b.pickupLocation}</span>
-                  <span>·</span>
-                  <span>Car: {vehicle?.name} ({vehicle?.registrationNumber})</span>
-                </div>
-                {b.status !== 'Completed' && (
+                  <div className="flex flex-wrap gap-3 text-xs text-[#5B5560]">
+                    <span>Pickup: {b.pickupLocation}</span>
+                    <span>·</span>
+                    <span>Car: {vehicle?.name} ({vehicle?.registrationNumber})</span>
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     <Button
-                      variant="primary"
+                      variant="purple"
                       size="sm"
-                      className="flex-1 sm:flex-none min-h-[40px]"
-                      onClick={() => setCompletingId(b.id)}
+                      className="min-h-[40px]"
+                      onClick={() => navigate(`/lessons/${b.id}`)}
                     >
-                      <CheckCircle2 className="h-4 w-4" /> Complete & Log Progress
+                      <ExternalLink className="h-4 w-4" /> View Lesson
                     </Button>
+                    {canComplete && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        className="flex-1 sm:flex-none min-h-[40px]"
+                        onClick={() => setCompletingBooking(b)}
+                      >
+                        <CheckCircle2 className="h-4 w-4" /> Complete &amp; Log Report
+                      </Button>
+                    )}
+                    {b.status !== 'Completed' && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="min-h-[40px]"
+                        onClick={() => setReplacingBooking(b)}
+                      >
+                        <RefreshCw className="h-4 w-4" /> Replace Vehicle
+                      </Button>
+                    )}
                     <Button
                       variant="secondary"
                       size="sm"
                       className="min-h-[40px]"
-                      onClick={() => navigate(`/learners/${b.learnerId}`)}
+                      onClick={() => navigate(`/logbook/${b.learnerId}`)}
                     >
-                      Learner Info
+                      <BookOpen className="h-4 w-4" /> Logbook
                     </Button>
                   </div>
-                )}
-              </div>
-            );
-          })}
+                </div>
+              );
+            })
+          )}
         </div>
       </Card>
 
-      <Modal open={Boolean(completingId)} onClose={() => setCompletingId(null)} title="Complete Lesson & Log Feedback">
-        <div className="space-y-4">
-          <div>
-            <label className="text-xs font-semibold text-[#29242F]">Skills practiced (+3% bonus)</label>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {(['Steering', 'Braking', 'Turning', 'Reverse parking', 'Hill start', 'Traffic awareness'] as SkillName[]).map((sk) => {
-                const active = selectedSkills.includes(sk);
-                return (
-                  <button
-                    key={sk}
-                    type="button"
-                    onClick={() =>
-                      setSelectedSkills((prev) =>
-                        prev.includes(sk) ? prev.filter((s) => s !== sk) : [...prev, sk],
-                      )
-                    }
-                    className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
-                      active ? 'bg-[#49365F] text-white' : 'bg-white border border-[#EAE5DC] text-[#5B5560]'
-                    }`}
-                  >
-                    {sk}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-[#29242F]">Session Rating (1–5)</label>
-            <div className="mt-1.5 flex gap-2">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => setRating(n)}
-                  className={`h-9 w-9 rounded-xl text-xs font-bold cursor-pointer ${
-                    rating === n ? 'bg-[#E8B94F] text-[#29242F]' : 'bg-white border border-[#EAE5DC]'
-                  }`}
-                >
-                  {n}
-                </button>
-              ))}
-            </div>
-          </div>
-          <TextareaField
-            label="Instructor Feedback"
-            placeholder="Summarize strengths and next lesson focus..."
-            value={feedback}
-            onChange={(e) => setFeedback(e.target.value)}
-          />
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setCompletingId(null)}>Cancel</Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                if (!completingId) return;
-                completeLesson(completingId, {
-                  attendance: 'Present',
-                  rating,
-                  feedback: feedback || 'Great focus and smooth control.',
-                  skillsPracticed: selectedSkills,
-                });
-                setCompletingId(null);
-                setFeedback('');
-              }}
-            >
-              Save Completion
-            </Button>
-          </div>
-        </div>
-      </Modal>
+      <CompleteLessonModal
+        open={Boolean(completingBooking)}
+        booking={completingBooking}
+        onClose={() => setCompletingBooking(null)}
+      />
+
+      <VehicleReplacementModal
+        open={Boolean(replacingBooking)}
+        booking={replacingBooking}
+        onClose={() => setReplacingBooking(null)}
+      />
     </div>
   );
 };
 
 /* ---------- Learner Dashboard ---------- */
 export const LearnerDashboard: React.FC = () => {
-  const { learners, courses, instructors, vehicles, bookings, payments } = useApp();
+  const { currentUser, learners, courses, instructors, vehicles, bookings, payments } = useApp();
   const navigate = useNavigate();
-  const learner = learners[0]; // Emily White demo learner
+  const learner = learners.find((l) => l.id === currentUser.id) ?? learners[0];
   const course = courses.find((c) => c.id === learner.courseId);
   const instructor = instructors.find((i) => i.id === learner.instructorId);
   const vehicle = vehicles.find((v) => v.id === learner.vehicleId);
   const nextLesson = bookings.find(
     (b) => b.learnerId === learner.id && b.date >= TODAY_ISO && b.status !== 'Cancelled' && b.status !== 'Completed',
   );
-  const overall = computeOverallSkillProgress(learner.skills);
+  const latestFeedbackLesson = useMemo(
+    () =>
+      bookings
+        .filter((b) => b.learnerId === learner.id && (b.lessonReport || b.feedback))
+        .sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`))[0],
+    [bookings, learner.id],
+  );
+  const stats = computeLearnerLogbookStats(learner, bookings, course, TODAY_ISO);
+  const skillSummary = computeSkillProficiencySummary(learner.skills);
   const fin = computeLearnerFinance(payments, learner.id, course?.fee ?? 0);
   const licenceState = computeLicenceExpiryState(learner.licence.expiryDate);
 
@@ -287,28 +305,52 @@ export const LearnerDashboard: React.FC = () => {
             <div>
               <p className="text-xs font-semibold text-[#705987]">Enrolled Course</p>
               <h2 className="mt-1 font-display text-2xl font-bold text-[#29242F]">{course?.name}</h2>
-              <p className="text-xs text-[#77717B] mt-1">
-                {learner.completedLessons} of {learner.totalLessons} lessons completed · {course?.vehicleType}
+              <p className="text-xs text-[#77717B] mt-1 tabular-nums">
+                {stats.completedLessons} of {stats.totalCourseLessons} lessons completed ({stats.courseProgressPct}%) ·{' '}
+                {stats.remainingLessons} remaining · {course?.vehicleType}
               </p>
             </div>
-            <ProgressRing value={overall} size={74} strokeWidth={7} color="#3D9877" />
+            <div className="flex items-center gap-3">
+              <div className="text-center">
+                <ProgressRing value={skillSummary.averageScore} size={66} strokeWidth={6} color="#3D9877" />
+                <div className="mt-1 text-[10.5px] font-semibold text-[#77717B]">Skill Readiness</div>
+              </div>
+              <div className="text-center">
+                <ProgressRing value={stats.courseProgressPct} size={66} strokeWidth={6} color="#49365F" />
+                <div className="mt-1 text-[10.5px] font-semibold text-[#77717B]">Course Done</div>
+              </div>
+            </div>
           </div>
 
-          <div className="h-2.5 overflow-hidden rounded-full bg-[#ECE7DA]">
-            <div
-              className="h-full rounded-full bg-[#49365F]"
-              style={{ width: `${Math.round((learner.completedLessons / learner.totalLessons) * 100)}%` }}
-            />
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-[#77717B] tabular-nums">
+              <span>
+                Attendance: {stats.attendanceSummary.present} Present · {stats.attendanceSummary.late} Late ·{' '}
+                {stats.attendanceSummary.absent} Absent
+              </span>
+              <span>
+                {skillSummary.completed + skillSummary.proficient}/{skillSummary.total} skills proficient
+              </span>
+            </div>
+            <div className="h-2.5 overflow-hidden rounded-full bg-[#ECE7DA]">
+              <div
+                className="h-full rounded-full bg-[#49365F]"
+                style={{ width: `${stats.courseProgressPct}%` }}
+              />
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-2">
             <Button variant="primary" size="sm" onClick={() => navigate('/logbook')}>
               <BookOpen className="h-4 w-4" /> Digital Logbook
             </Button>
+            <Button variant="secondary" size="sm" onClick={() => navigate('/progress')}>
+              <CheckCircle2 className="h-4 w-4" /> Skill Progress
+            </Button>
             <Button variant="secondary" size="sm" onClick={() => navigate('/sharing')}>
               <Share2 className="h-4 w-4" /> Share Progress
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => navigate('/progress')}>
+            <Button variant="secondary" size="sm" onClick={() => navigate('/course-freezes')}>
               <Snowflake className="h-4 w-4" /> Course Freeze
             </Button>
           </div>
@@ -320,10 +362,19 @@ export const LearnerDashboard: React.FC = () => {
             <>
               <div className="font-display text-lg font-bold text-[#29242F]">{nextLesson.lessonType}</div>
               <div className="text-xs text-[#5B5560] tabular-nums">
-                {nextLesson.date} · {formatTime12h(nextLesson.startTime)}–{formatTime12h(nextLesson.endTime)}
+                {formatShortDate(nextLesson.date)} · {formatTime12h(nextLesson.startTime)}–{formatTime12h(nextLesson.endTime)}
               </div>
               <div className="text-xs text-[#77717B]">Pickup: {nextLesson.pickupLocation}</div>
-              <StatusLabel label={nextLesson.status} tone="info" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <StatusLabel label={nextLesson.status} tone="info" />
+                <button
+                  type="button"
+                  onClick={() => navigate(`/lessons/${nextLesson.id}`)}
+                  className="text-[11px] font-semibold text-[#49365F] hover:underline cursor-pointer"
+                >
+                  View Lesson
+                </button>
+              </div>
             </>
           ) : (
             <p className="text-xs text-[#77717B]">No upcoming lessons scheduled yet.</p>
@@ -338,6 +389,28 @@ export const LearnerDashboard: React.FC = () => {
         </Card>
       </div>
 
+      {latestFeedbackLesson && (
+        <Card className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-[#FFFDF7]">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-[#705987]">Latest Instructor Feedback</div>
+            <div className="mt-0.5 text-sm font-bold text-[#29242F]">
+              {latestFeedbackLesson.lessonType} · {formatShortDate(latestFeedbackLesson.date)}
+            </div>
+            <p className="mt-1 text-xs text-[#5B5560] line-clamp-2">
+              {latestFeedbackLesson.lessonReport?.overallFeedback ?? latestFeedbackLesson.feedback}
+            </p>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => navigate(`/lessons/${latestFeedbackLesson.id}`)}
+            className="shrink-0"
+          >
+            <ExternalLink className="h-3.5 w-3.5" /> View Report
+          </Button>
+        </Card>
+      )}
+
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <Card>
           <div className="flex items-center justify-between">
@@ -349,7 +422,20 @@ export const LearnerDashboard: React.FC = () => {
           </div>
           <p className="text-xs text-[#77717B] mt-1">Remaining of {formatCurrency(fin.totalFee)}</p>
           <div className="mt-3">
-            <StatusLabel label={fin.status} tone={fin.status === 'Paid' ? 'success' : 'warning'} />
+            <StatusLabel
+              label={fin.status}
+              tone={
+                fin.status === 'Paid'
+                  ? 'success'
+                  : fin.status === 'Partially Paid'
+                    ? 'warning'
+                    : fin.status === 'Overdue'
+                      ? 'danger'
+                      : fin.status === 'Refunded'
+                        ? 'purple'
+                        : 'info'
+              }
+            />
           </div>
         </Card>
 

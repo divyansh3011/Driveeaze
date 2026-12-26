@@ -18,13 +18,30 @@ export const DURATION_OPTIONS = [
 ];
 
 export const BOOKING_STATUS_OPTIONS: BookingStatus[] = [
-  'Scheduled',
+  'Pending',
   'Confirmed',
+  'Scheduled',
   'Rescheduled',
   'In Progress',
   'Completed',
   'Cancelled',
 ];
+
+export const CANCELLATION_REASONS = [
+  'Learner requested cancellation',
+  'Instructor unavailable / sick leave',
+  'Vehicle maintenance or breakdown',
+  'Weather / unsafe road conditions',
+  'Duplicate or scheduling error',
+  'Other',
+];
+
+export function getBookingCreatedLabel(booking: Booking): string {
+  if (booking.createdAt) return booking.createdAt;
+  const createdEntry = booking.history?.find((h) => h.action === 'Created');
+  if (createdEntry?.timestamp) return createdEntry.timestamp;
+  return booking.date;
+}
 
 export const LESSON_STYLES: Record<
   LessonType,
